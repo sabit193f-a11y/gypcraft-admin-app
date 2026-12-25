@@ -313,7 +313,7 @@ export function OverviewView({
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium text-[#1A241E] truncate">{item.name}</p>
                     <p className="text-xs text-[#5A665F] tabular-nums">
-                      Wholesale {formatBDT(item.wholesalePrice)} · Customer {formatBDT(item.customerPrice)}
+                      Wholesale {item.wholesalePrice !== null ? formatBDT(item.wholesalePrice) : '—'} · Customer {item.customerPrice !== null ? formatBDT(item.customerPrice) : 'Not set'}
                     </p>
                   </div>
                   <div className="text-right shrink-0">

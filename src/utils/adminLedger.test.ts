@@ -8,11 +8,15 @@ import {
   calculateDueAdjustment,
   calculatePaymentApplication,
   getBestAndWorstProducts,
+  parseAuthoritativeCustomerPrice,
+  planDirectSaleStockDeduction,
+  resolveStockRestoreQty,
   resolveStoreStatus,
   sanitizeImageUrl,
   slugifyProductId,
+  validateDirectSaleInput,
 } from './adminLedger';
-import { INITIAL_GYPCRAFT_CATALOG } from '../constants/catalog';
+import { INITIAL_GYPCRAFT_CATALOG, PAYMENT_METHODS } from '../constants/catalog';
 import type { DirectSale, StoreAccount, StoreTransaction } from '../types/models';
 
 test('exact payment example: Sale 70 -> Due 70 -> Pay 50 -> Due 20 -> Pay 20 -> Due 0', () => {
@@ -182,4 +186,287 @@ test('CSV export neutralizes formula injection and slug/image sanitization block
   assert.equal(sanitizeImageUrl('/assets/aistudio/x.jpg'), '/assets/aistudio/x.jpg');
   assert.equal(sanitizeImageUrl('https://example.com/a.jpg'), 'https://example.com/a.jpg');
   assert.equal(slugifyProductId('Gypsum Arch Mirror #2!'), 'gypsum-arch-mirror-2');
+});
+
+test('missing, empty, negative, or zero customerPrice is strictly rejected (never falls back to wholesale)', () => {
+  assert.equal(parseAuthoritativeCustomerPrice(undefined), null);
+  assert.equal(parseAuthoritativeCustomerPrice(null), null);
+  assert.equal(parseAuthoritativeCustomerPrice(''), null);
+  assert.equal(parseAuthoritativeCustomerPrice('   '), null);
+  assert.equal(parseAuthoritativeCustomerPrice('abc'), null);
+  assert.equal(parseAuthoritativeCustomerPrice(-10), null);
+  assert.equal(parseAuthoritativeCustomerPrice(Number.NaN), null);
+  assert.equal(parseAuthoritativeCustomerPrice(true), null);
+  assert.equal(parseAuthoritativeCustomerPrice(120), 120);
+  assert.equal(parseAuthoritativeCustomerPrice('120'), 120);
+  assert.equal(parseAuthoritativeCustomerPrice(0), 0);
+
+  assert.equal(calculateDirectSaleTotal(2, null).ok, false);
+  assert.equal(calculateDirectSaleTotal(2, undefined).ok, false);
+  assert.equal(calculateDirectSaleTotal(2, 0).ok, false);
+  assert.equal(calculateDirectSaleTotal(2, -50).ok, false);
+  assert.equal(calculateDirectSaleTotal(2, 0.4).ok, false);
+
+  const rounded = calculateDirectSaleTotal(3, 120.6);
+  assert.equal(rounded.ok, true);
+  assert.equal(rounded.unitPrice, 121);
+  assert.equal(rounded.totalAmount, 363);
+  assert.equal(calculateDirectSaleTotal(100001, 120).ok, false);
+});
+
+test('validateDirectSaleInput validates productId, productName, phone, paymentMethod, and field lengths', () => {
+  const ok = validateDirectSaleInput({
+    productId: 'flower-vase-type-1',
+    productName: 'Flower Vase Type 1',
+    quantity: 2,
+    customerName: ' Rahim ',
+    customerPhone: '+880 1711-000000',
+    paymentMethod: 'bKash',
+    note: ' Gift wrapped ',
+    allowedPaymentMethods: PAYMENT_METHODS,
+  });
+  assert.equal(ok.ok, true);
+  if (ok.ok) {
+    assert.equal(ok.value.customerName, 'Rahim');
+    assert.equal(ok.value.note, 'Gift wrapped');
+  }
+
+  assert.equal(
+    validateDirectSaleInput({
+      productId: 'bad id with space',
+      productName: 'Vase',
+      quantity: 1,
+      customerName: '',
+      customerPhone: '',
+      paymentMethod: 'Cash',
+      note: '',
+      allowedPaymentMethods: PAYMENT_METHODS,
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateDirectSaleInput({
+      productId: 'vase-1',
+      productName: '   ',
+      quantity: 1,
+      customerName: '',
+      customerPhone: '',
+      paymentMethod: 'Cash',
+      note: '',
+      allowedPaymentMethods: PAYMENT_METHODS,
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateDirectSaleInput({
+      productId: 'vase-1',
+      productName: 'Vase',
+      quantity: 1,
+      customerName: '',
+      customerPhone: 'not-a-phone',
+      paymentMethod: 'Cash',
+      note: '',
+      allowedPaymentMethods: PAYMENT_METHODS,
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateDirectSaleInput({
+      productId: 'vase-1',
+      productName: 'Vase',
+      quantity: 1,
+      customerName: '',
+      customerPhone: '',
+      paymentMethod: 'Crypto',
+      note: '',
+      allowedPaymentMethods: PAYMENT_METHODS,
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateDirectSaleInput({
+      productId: 'vase-1',
+      productName: 'Vase',
+      quantity: 1,
+      customerName: 'a'.repeat(101),
+      customerPhone: '',
+      paymentMethod: 'Cash',
+      note: '',
+      allowedPaymentMethods: PAYMENT_METHODS,
+    }).ok,
+    false
+  );
+});
+
+test('stock deduction rejects missing catalog product and overselling, and tracks exact deduction flag', () => {
+  assert.equal(
+    planDirectSaleStockDeduction({
+      catalogExists: false,
+      availableSupply: 10,
+      quantity: 1,
+      deductGlobalSupply: true,
+    }).ok,
+    false
+  );
+  assert.equal(
+    planDirectSaleStockDeduction({
+      catalogExists: true,
+      availableSupply: 5,
+      quantity: 6,
+      deductGlobalSupply: true,
+    }).ok,
+    false
+  );
+
+  const exact = planDirectSaleStockDeduction({
+    catalogExists: true,
+    availableSupply: 5,
+    quantity: 5,
+    deductGlobalSupply: true,
+  });
+  assert.equal(exact.ok, true);
+  if (exact.ok) {
+    assert.equal(exact.stockDeducted, true);
+    assert.equal(exact.stockDeductedQty, 5);
+    assert.equal(exact.nextAvailableSupply, 0);
+  }
+
+  const untracked = planDirectSaleStockDeduction({
+    catalogExists: true,
+    availableSupply: 2,
+    quantity: 10,
+    deductGlobalSupply: false,
+  });
+  assert.equal(untracked.ok, true);
+  if (untracked.ok) {
+    assert.equal(untracked.stockDeducted, false);
+    assert.equal(untracked.stockDeductedQty, 0);
+    assert.equal(untracked.nextAvailableSupply, 2);
+  }
+});
+
+test('stock restoration restores only when sale actually deducted stock (legacy records return 0)', () => {
+  assert.equal(resolveStockRestoreQty({ stockDeducted: true, stockDeductedQty: 4 }), 4);
+  assert.equal(resolveStockRestoreQty({ stockDeducted: false, stockDeductedQty: 0 }), 0);
+  assert.equal(resolveStockRestoreQty({ stockDeducted: false, stockDeductedQty: 4 }), 0);
+  assert.equal(resolveStockRestoreQty({}), 0);
+  assert.equal(resolveStockRestoreQty({ stockDeducted: true }), 0);
+  assert.equal(resolveStockRestoreQty({ stockDeducted: true, stockDeductedQty: 1.5 }), 0);
+  assert.equal(resolveStockRestoreQty({ stockDeducted: true, stockDeductedQty: -3 }), 0);
+});
+
+test('idempotent create and delete flow prevents double deduction and restores stock once', () => {
+  const catalog = new Map<string, { availableSupply: number; customerPrice: number | null }>([
+    ['vase-1', { availableSupply: 10, customerPrice: 120 }],
+  ]);
+  const sales = new Map<string, { productId: string; stockDeducted: boolean; stockDeductedQty: number; totalAmount: number }>();
+
+  const createSale = (saleId: string, qty: number, deduct: boolean) => {
+    if (sales.has(saleId)) return { duplicate: true, sale: sales.get(saleId)! };
+    const prod = catalog.get('vase-1');
+    const plan = planDirectSaleStockDeduction({
+      catalogExists: Boolean(prod),
+      availableSupply: prod?.availableSupply ?? 0,
+      quantity: qty,
+      deductGlobalSupply: deduct,
+    });
+    if (!plan.ok || !prod) throw new Error(plan.ok ? 'Missing product' : plan.error);
+    const price = calculateDirectSaleTotal(qty, prod.customerPrice);
+    if (!price.ok) throw new Error(price.error);
+    const rec = {
+      productId: 'vase-1',
+      stockDeducted: plan.stockDeducted,
+      stockDeductedQty: plan.stockDeductedQty,
+      totalAmount: price.totalAmount,
+    };
+    sales.set(saleId, rec);
+    if (plan.stockDeducted) prod.availableSupply = plan.nextAvailableSupply;
+    return { duplicate: false, sale: rec };
+  };
+
+  const removeSale = (saleId: string) => {
+    const rec = sales.get(saleId);
+    if (!rec) return 0;
+    const restore = resolveStockRestoreQty(rec);
+    sales.delete(saleId);
+    const prod = catalog.get(rec.productId);
+    if (restore > 0 && prod) prod.availableSupply += restore;
+    return restore;
+  };
+
+  // Initial sale deducts 3 units (10 -> 7)
+  const first = createSale('dsale_1', 3, true);
+  assert.equal(first.duplicate, false);
+  assert.equal(catalog.get('vase-1')!.availableSupply, 7);
+
+  // Network-timeout retry with SAME saleId does NOT double-deduct (stays 7)
+  const retry = createSale('dsale_1', 3, true);
+  assert.equal(retry.duplicate, true);
+  assert.equal(catalog.get('vase-1')!.availableSupply, 7);
+
+  // Overselling is rejected without mutating stock (stays 7)
+  assert.throws(() => createSale('dsale_2', 8, true));
+  assert.equal(catalog.get('vase-1')!.availableSupply, 7);
+
+  // Sale without stock deduction leaves stock unchanged
+  createSale('dsale_3', 5, false);
+  assert.equal(catalog.get('vase-1')!.availableSupply, 7);
+  assert.equal(removeSale('dsale_3'), 0);
+  assert.equal(catalog.get('vase-1')!.availableSupply, 7);
+
+  // Deleting sale that deducted stock restores exact 3 units (7 -> 10)
+  assert.equal(removeSale('dsale_1'), 3);
+  assert.equal(catalog.get('vase-1')!.availableSupply, 10);
+  assert.equal(removeSale('dsale_1'), 0);
+  assert.equal(catalog.get('vase-1')!.availableSupply, 10);
+});
+
+test('product sales report does not copy retail price into wholesalePrice for deleted products and skips null dates', () => {
+  const report = buildProductSalesReport(
+    [],
+    [],
+    [
+      {
+        id: 'ds_deleted',
+        productId: 'old-product',
+        productName: 'Old Product',
+        quantity: 2,
+        unitPrice: 120,
+        totalAmount: 240,
+        customerName: '',
+        customerPhone: '',
+        paymentMethod: 'Cash',
+        note: '',
+        createdBy: 'admin',
+        createdAt: null,
+      },
+    ]
+  );
+  assert.equal(report.length, 1);
+  assert.equal(report[0].wholesalePrice, null);
+  assert.equal(report[0].customerPrice, 120);
+
+  const series = buildTimeSeriesReport(
+    [],
+    [],
+    [
+      {
+        id: 'ds_null_date',
+        productId: 'old-product',
+        productName: 'Old Product',
+        quantity: 1,
+        unitPrice: 120,
+        totalAmount: 120,
+        customerName: '',
+        customerPhone: '',
+        paymentMethod: 'Cash',
+        note: '',
+        createdBy: 'admin',
+        createdAt: null,
+      },
+    ],
+    'weekly',
+    new Date('2026-12-25T10:00:00Z')
+  );
+  assert.equal(series.reduce((sum, pt) => sum + pt.directSales, 0), 0);
 });

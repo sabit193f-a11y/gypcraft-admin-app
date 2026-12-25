@@ -74,7 +74,7 @@ export function ProductsView({ products, onToast }: ProductsViewProps) {
       name: p.name,
       category: p.category,
       wholesalePrice: String(p.wholesalePrice),
-      customerPrice: String(p.customerPrice),
+      customerPrice: p.customerPrice !== null ? String(p.customerPrice) : '',
       availableSupply: String(p.availableSupply),
       imagePath: p.imagePath,
       sortOrder: String(p.sortOrder),
@@ -123,6 +123,14 @@ export function ProductsView({ products, onToast }: ProductsViewProps) {
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     if (!editor) return;
+    if (
+      editor.wholesalePrice.trim() === '' ||
+      editor.customerPrice.trim() === '' ||
+      editor.availableSupply.trim() === ''
+    ) {
+      onToast('error', 'Enter wholesale price, customer selling price, and available quantity.');
+      return;
+    }
     const wholesale = Number(editor.wholesalePrice);
     const customer = Number(editor.customerPrice);
     const supply = Number(editor.availableSupply);
@@ -257,8 +265,8 @@ export function ProductsView({ products, onToast }: ProductsViewProps) {
                     <td className="py-3 px-3 text-right tabular-nums font-semibold text-[#1B4332]">
                       {formatBDT(p.wholesalePrice)}
                     </td>
-                    <td className="py-3 px-3 text-right tabular-nums font-semibold text-[#7A3E00]">
-                      {formatBDT(p.customerPrice)}
+                    <td className={`py-3 px-3 text-right tabular-nums font-semibold ${p.customerPrice === null ? 'text-[#B42318]' : 'text-[#7A3E00]'}`}>
+                      {p.customerPrice !== null ? formatBDT(p.customerPrice) : 'Not set'}
                     </td>
                     <td className="py-3 px-3 text-right tabular-nums text-[#1A241E]">
                       {p.availableSupply}

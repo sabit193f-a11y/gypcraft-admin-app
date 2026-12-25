@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   Banknote,
@@ -31,6 +31,7 @@ import {
   subscribeRevokedUsers,
   subscribeStores,
   verifyAdminAccess,
+  type DirectSaleCursor,
 } from './services/adminService';
 import { auth, testConnection } from './services/firebase';
 import type {
@@ -79,6 +80,11 @@ export default function App() {
   const [inventoriesByStore, setInventoriesByStore] = useState<Record<string, StoreInventoryItem[]>>({});
   const [directSales, setDirectSales] = useState<DirectSale[]>([]);
   const [directRulesMissing, setDirectRulesMissing] = useState(false);
+  const [directSalesLoading, setDirectSalesLoading] = useState(false);
+  const [directSalesHasMore, setDirectSalesHasMore] = useState(false);
+  const [directSalesLoadingMore, setDirectSalesLoadingMore] = useState(false);
+  const [directSalesCursor, setDirectSalesCursor] = useState<DirectSaleCursor | null>(null);
+  const directSalesLoadedForUidRef = useRef<string | null>(null);
   const [ledgerLoading, setLedgerLoading] = useState(false);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -138,6 +144,10 @@ export default function App() {
       setRestockOrders([]);
       setInventoriesByStore({});
       setDirectSales([]);
+      setDirectSalesHasMore(false);
+      setDirectSalesCursor(null);
+      setDirectRulesMissing(false);
+      directSalesLoadedForUidRef.current = null;
       return;
     }
 
@@ -160,14 +170,39 @@ export default function App() {
 
   const loadDirectSales = useCallback(async () => {
     if (!adminMember) return;
+    setDirectSalesLoading(true);
     try {
-      const res = await fetchDirectSales();
+      const res = await fetchDirectSales({ pageSize: 200 });
       setDirectSales(res.sales);
       setDirectRulesMissing(res.rulesMissing);
+      setDirectSalesHasMore(res.hasMore);
+      setDirectSalesCursor(res.nextCursor);
+      directSalesLoadedForUidRef.current = adminMember.uid;
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Failed to load direct sales.');
+    } finally {
+      setDirectSalesLoading(false);
     }
   }, [adminMember, showToast]);
+
+  const loadMoreDirectSales = useCallback(async () => {
+    if (!adminMember || !directSalesCursor || directSalesLoadingMore) return;
+    setDirectSalesLoadingMore(true);
+    try {
+      const res = await fetchDirectSales({ pageSize: 200, cursor: directSalesCursor });
+      setDirectSales((prev) => {
+        const seen = new Set(prev.map((s) => s.id));
+        const extra = res.sales.filter((s) => !seen.has(s.id));
+        return [...prev, ...extra];
+      });
+      setDirectSalesHasMore(res.hasMore);
+      setDirectSalesCursor(res.nextCursor);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Failed to load older direct sales.');
+    } finally {
+      setDirectSalesLoadingMore(false);
+    }
+  }, [adminMember, directSalesCursor, directSalesLoadingMore, showToast]);
 
   const refreshLedger = useCallback(async () => {
     if (!adminMember) return;
@@ -188,15 +223,38 @@ export default function App() {
     }
   }, [adminMember, stores, loadDirectSales, showToast]);
 
-  // Sync subcollection ledger when stores arrive/change count
-  const storeCount = stores.length;
+  // Load direct sales once per admin session
   useEffect(() => {
     if (!adminMember) return;
-    if (storeCount === 0) {
-      void loadDirectSales();
-      return;
-    }
-    void refreshLedger();
+    if (directSalesLoadedForUidRef.current === adminMember.uid) return;
+    void loadDirectSales();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminMember?.uid]);
+
+  // Sync store subcollection ledgers when stores arrive or count changes
+  const storeCount = stores.length;
+  useEffect(() => {
+    if (!adminMember || storeCount === 0) return;
+    let cancelled = false;
+    setLedgerLoading(true);
+    void fetchAggregatedLedger(stores)
+      .then((agg) => {
+        if (cancelled) return;
+        setTransactions(agg.transactions);
+        setPayments(agg.payments);
+        setRestockOrders(agg.restockOrders);
+        setInventoriesByStore(agg.inventoriesByStore);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        showToast('error', err instanceof Error ? err.message : 'Failed to sync store ledgers.');
+      })
+      .finally(() => {
+        if (!cancelled) setLedgerLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
     // Triggered when admin session starts or store list count changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adminMember?.uid, storeCount]);
@@ -447,8 +505,13 @@ export default function App() {
                 products={products}
                 sales={directSales}
                 rulesMissing={directRulesMissing}
+                loading={directSalesLoading}
+                hasMore={directSalesHasMore}
+                loadingMore={directSalesLoadingMore}
                 onSalesChange={setDirectSales}
                 onReload={() => void loadDirectSales()}
+                onLoadMore={() => void loadMoreDirectSales()}
+                onRulesMissing={() => setDirectRulesMissing(true)}
                 onToast={showToast}
               />
             )}

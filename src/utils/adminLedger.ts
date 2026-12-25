@@ -124,22 +124,203 @@ export function calculatePaymentApplication(
   };
 }
 
-export function calculateDirectSaleTotal(quantity: number, customerPrice: number): {
+export const FIRESTORE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+export const CUSTOMER_PHONE_REGEX = /^[0-9+\-()\s]{6,24}$/;
+
+export const DIRECT_SALE_LIMITS = {
+  minQty: 1,
+  maxQty: 100000,
+  maxProductName: 120,
+  maxCustomerName: 100,
+  maxCustomerPhone: 24,
+  maxPaymentMethod: 40,
+  maxNote: 300,
+} as const;
+
+/**
+ * Parses an authoritative customer selling price from Firestore.
+ * NEVER falls back to wholesalePrice or hardcoded defaults.
+ */
+export function parseAuthoritativeCustomerPrice(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
+}
+
+export function calculateDirectSaleTotal(
+  quantity: number,
+  customerPrice: number | null | undefined
+): {
   ok: boolean;
   error?: string;
+  unitPrice: number;
   totalAmount: number;
 } {
-  if (!Number.isInteger(quantity) || quantity <= 0 || quantity > 100000) {
+  if (!Number.isInteger(quantity) || quantity < DIRECT_SALE_LIMITS.minQty || quantity > DIRECT_SALE_LIMITS.maxQty) {
     return {
       ok: false,
       error: 'Quantity must be a whole number between 1 and 100,000.',
+      unitPrice: 0,
       totalAmount: 0,
     };
   }
-  if (!Number.isFinite(customerPrice) || customerPrice < 0) {
-    return { ok: false, error: 'Customer selling price must be zero or higher.', totalAmount: 0 };
+  if (
+    customerPrice === null ||
+    customerPrice === undefined ||
+    typeof customerPrice !== 'number' ||
+    !Number.isFinite(customerPrice) ||
+    customerPrice <= 0
+  ) {
+    return {
+      ok: false,
+      error: 'Customer selling price is not set or must be greater than ৳0. Update it in Products first.',
+      unitPrice: 0,
+      totalAmount: 0,
+    };
   }
-  return { ok: true, totalAmount: Math.round(quantity * customerPrice) };
+  const unitPrice = Math.round(customerPrice);
+  if (unitPrice <= 0) {
+    return {
+      ok: false,
+      error: 'Customer selling price must be at least ৳1. Update it in Products first.',
+      unitPrice: 0,
+      totalAmount: 0,
+    };
+  }
+  return { ok: true, unitPrice, totalAmount: quantity * unitPrice };
+}
+
+export interface NormalizedDirectSaleFields {
+  productId: string;
+  productName: string;
+  quantity: number;
+  customerName: string;
+  customerPhone: string;
+  paymentMethod: string;
+  note: string;
+}
+
+export function validateDirectSaleInput(input: {
+  productId: string;
+  productName: string;
+  quantity: number;
+  customerName: string;
+  customerPhone: string;
+  paymentMethod: string;
+  note: string;
+  allowedPaymentMethods: readonly string[];
+}): { ok: true; value: NormalizedDirectSaleFields } | { ok: false; error: string } {
+  const productId = input.productId.trim();
+  if (!FIRESTORE_ID_REGEX.test(productId)) {
+    return { ok: false, error: 'Selected product ID is invalid for Firestore.' };
+  }
+  const productName = input.productName.trim();
+  if (!productName) {
+    return { ok: false, error: 'Selected product is missing a valid name.' };
+  }
+  if (productName.length > DIRECT_SALE_LIMITS.maxProductName) {
+    return { ok: false, error: `Product name must be ${DIRECT_SALE_LIMITS.maxProductName} characters or fewer.` };
+  }
+  if (
+    !Number.isInteger(input.quantity) ||
+    input.quantity < DIRECT_SALE_LIMITS.minQty ||
+    input.quantity > DIRECT_SALE_LIMITS.maxQty
+  ) {
+    return { ok: false, error: 'Quantity must be a whole number between 1 and 100,000.' };
+  }
+  const customerName = input.customerName.trim();
+  if (customerName.length > DIRECT_SALE_LIMITS.maxCustomerName) {
+    return { ok: false, error: `Customer name must be ${DIRECT_SALE_LIMITS.maxCustomerName} characters or fewer.` };
+  }
+  const customerPhone = input.customerPhone.trim();
+  if (customerPhone.length > DIRECT_SALE_LIMITS.maxCustomerPhone) {
+    return { ok: false, error: `Phone number must be ${DIRECT_SALE_LIMITS.maxCustomerPhone} characters or fewer.` };
+  }
+  if (customerPhone.length > 0 && !CUSTOMER_PHONE_REGEX.test(customerPhone)) {
+    return { ok: false, error: 'Enter a valid phone number (6–24 digits, +, -, spaces, or parentheses).' };
+  }
+  const paymentMethod = input.paymentMethod.trim();
+  if (
+    !paymentMethod ||
+    paymentMethod.length > DIRECT_SALE_LIMITS.maxPaymentMethod ||
+    !input.allowedPaymentMethods.includes(paymentMethod)
+  ) {
+    return { ok: false, error: 'Select a valid payment method.' };
+  }
+  const note = input.note.trim();
+  if (note.length > DIRECT_SALE_LIMITS.maxNote) {
+    return { ok: false, error: `Order note must be ${DIRECT_SALE_LIMITS.maxNote} characters or fewer.` };
+  }
+
+  return {
+    ok: true,
+    value: {
+      productId,
+      productName,
+      quantity: input.quantity,
+      customerName,
+      customerPhone,
+      paymentMethod,
+      note,
+    },
+  };
+}
+
+export function planDirectSaleStockDeduction(params: {
+  catalogExists: boolean;
+  availableSupply: number;
+  quantity: number;
+  deductGlobalSupply: boolean;
+}):
+  | { ok: true; stockDeducted: boolean; stockDeductedQty: number; nextAvailableSupply: number }
+  | { ok: false; error: string } {
+  if (!params.catalogExists) {
+    return { ok: false, error: 'Selected product no longer exists in the catalog.' };
+  }
+  const currentAvail = Number.isFinite(params.availableSupply) ? Math.max(0, Math.round(params.availableSupply)) : 0;
+  if (!params.deductGlobalSupply) {
+    return {
+      ok: true,
+      stockDeducted: false,
+      stockDeductedQty: 0,
+      nextAvailableSupply: currentAvail,
+    };
+  }
+  if (params.quantity > currentAvail) {
+    return {
+      ok: false,
+      error: `Insufficient stock. Only ${currentAvail} ${currentAvail === 1 ? 'unit is' : 'units are'} available in catalog.`,
+    };
+  }
+  return {
+    ok: true,
+    stockDeducted: true,
+    stockDeductedQty: params.quantity,
+    nextAvailableSupply: currentAvail - params.quantity,
+  };
+}
+
+/**
+ * Returns the exact quantity to restore when deleting a direct sale.
+ * Only restores stock when stockDeducted === true and stockDeductedQty is a positive integer.
+ * Legacy records without stock tracking return 0 safely.
+ */
+export function resolveStockRestoreQty(sale: {
+  stockDeducted?: unknown;
+  stockDeductedQty?: unknown;
+}): number {
+  if (sale.stockDeducted !== true) return 0;
+  if (typeof sale.stockDeductedQty !== 'number') return 0;
+  if (!Number.isInteger(sale.stockDeductedQty)) return 0;
+  if (sale.stockDeductedQty <= 0 || sale.stockDeductedQty > DIRECT_SALE_LIMITS.maxQty) return 0;
+  return sale.stockDeductedQty;
 }
 
 export function calculateDueAdjustment(
@@ -168,8 +349,8 @@ export interface ProductSalesSummary {
   productId: string;
   name: string;
   imagePath: string;
-  wholesalePrice: number;
-  customerPrice: number;
+  wholesalePrice: number | null;
+  customerPrice: number | null;
   storeUnitsSold: number;
   storeRevenue: number;
   directUnitsSold: number;
@@ -205,15 +386,20 @@ export function buildProductSalesReport(
     });
   }
 
-  const ensureEntry = (id: string, name: string, price: number): ProductSalesSummary => {
+  const ensureEntry = (
+    id: string,
+    name: string,
+    wholesalePrice: number | null,
+    customerPrice: number | null
+  ): ProductSalesSummary => {
     const existing = map.get(id);
     if (existing) return existing;
     const created: ProductSalesSummary = {
       productId: id,
       name: name || id,
       imagePath: '',
-      wholesalePrice: price,
-      customerPrice: price,
+      wholesalePrice,
+      customerPrice,
       storeUnitsSold: 0,
       storeRevenue: 0,
       directUnitsSold: 0,
@@ -229,7 +415,7 @@ export function buildProductSalesReport(
 
   for (const tx of storeTransactions) {
     if (!tx.productId) continue;
-    const entry = ensureEntry(tx.productId, tx.productName, tx.unitPrice);
+    const entry = ensureEntry(tx.productId, tx.productName, tx.unitPrice, null);
     if (tx.type === 'sale') {
       entry.storeUnitsSold += tx.quantity;
       entry.storeRevenue += tx.totalAmount;
@@ -244,7 +430,7 @@ export function buildProductSalesReport(
 
   for (const sale of directSales) {
     if (!sale.productId) continue;
-    const entry = ensureEntry(sale.productId, sale.productName, sale.unitPrice);
+    const entry = ensureEntry(sale.productId, sale.productName, null, sale.unitPrice);
     entry.directUnitsSold += sale.quantity;
     entry.directRevenue += sale.totalAmount;
     entry.totalUnitsSold += sale.quantity;
@@ -320,18 +506,17 @@ export function buildTimeSeriesReport(
     }
   }
 
-  const getBucketKey = (rawDate: Date): string => {
+  const getBucketKey = (rawDate: Date | null | undefined): string => {
+    if (!rawDate) return '';
     const d = rawDate instanceof Date ? rawDate : new Date(rawDate);
     if (Number.isNaN(d.getTime())) return '';
     if (period === 'daily') {
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     }
     if (period === 'weekly') {
-      const dayDiff = Math.floor(
-        (new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() -
-          new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) /
-          86400000
-      );
+      const nowUtcDay = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+      const dUtcDay = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+      const dayDiff = Math.round((nowUtcDay - dUtcDay) / 86400000);
       if (dayDiff < 0 || dayDiff >= 56) return '';
       const weekIdx = 7 - Math.floor(dayDiff / 7);
       return buckets[weekIdx]?.key ?? '';

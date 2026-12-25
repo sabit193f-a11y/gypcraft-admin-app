@@ -93,8 +93,8 @@ export function ReportsView({
         ['Product', 'Wholesale Price', 'Customer Price', 'Supplied', 'Store Sold', 'Store Revenue', 'Direct Sold', 'Direct Revenue', 'Damaged', 'Total Units Sold', 'Total Revenue'],
         productReport.map((p) => [
           p.name,
-          p.wholesalePrice,
-          p.customerPrice,
+          p.wholesalePrice ?? '',
+          p.customerPrice ?? '',
           p.unitsSupplied,
           p.storeUnitsSold,
           p.storeRevenue,

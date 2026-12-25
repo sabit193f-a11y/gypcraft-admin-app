@@ -11,7 +11,7 @@ export interface CatalogProduct {
   name: string;
   category: ProductCategory | string;
   wholesalePrice: number;
-  customerPrice: number;
+  customerPrice: number | null;
   availableSupply: number;
   imagePath: string;
   sortOrder: number;
@@ -135,7 +135,9 @@ export interface DirectSale {
   paymentMethod: string;
   note: string;
   createdBy: string;
-  createdAt: Date;
+  createdAt: Date | null;
+  stockDeducted?: boolean;
+  stockDeductedQty?: number;
 }
 
 export type AdminTab =

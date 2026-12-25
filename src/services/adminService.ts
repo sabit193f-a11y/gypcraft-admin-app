@@ -6,18 +6,21 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   updateDoc,
   where,
   writeBatch,
+  type QueryDocumentSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { INITIAL_CUSTOMER_PRICE_BY_ID, INITIAL_GYPCRAFT_CATALOG } from '../constants/catalog';
+import { INITIAL_GYPCRAFT_CATALOG, PAYMENT_METHODS } from '../constants/catalog';
 import type {
   AdminMember,
   CatalogProduct,
@@ -38,7 +41,12 @@ import {
   calculateDirectSaleTotal,
   calculateDueAdjustment,
   calculatePaymentApplication,
+  FIRESTORE_ID_REGEX,
+  parseAuthoritativeCustomerPrice,
+  planDirectSaleStockDeduction,
+  resolveStockRestoreQty,
   sanitizeImageUrl,
+  validateDirectSaleInput,
 } from '../utils/adminLedger';
 import { db, handleFirestoreError, isPermissionDeniedError, OperationType, storage } from './firebase';
 
@@ -67,12 +75,8 @@ function num(value: unknown): number {
 
 function mapCatalogDoc(id: string, data: Record<string, unknown>): CatalogProduct {
   const wholesalePrice = num(data.wholesalePrice);
-  const rawCustomer = data.customerPrice;
-  const fallbackCustomer = INITIAL_CUSTOMER_PRICE_BY_ID[id] ?? wholesalePrice;
-  const customerPrice =
-    rawCustomer !== undefined && rawCustomer !== null && Number.isFinite(Number(rawCustomer))
-      ? num(rawCustomer)
-      : fallbackCustomer;
+  // STRICT: Never fall back to wholesalePrice or hardcoded defaults for customerPrice.
+  const customerPrice = parseAuthoritativeCustomerPrice(data.customerPrice);
   return {
     id,
     name: String(data.name ?? id),
@@ -186,6 +190,13 @@ function mapOrderDoc(id: string, data: Record<string, unknown>): RestockOrder {
 }
 
 function mapDirectSaleDoc(id: string, data: Record<string, unknown>): DirectSale {
+  const stockDeducted =
+    typeof data.stockDeducted === 'boolean' ? data.stockDeducted : undefined;
+  const rawDeductedQty = data.stockDeductedQty;
+  const stockDeductedQty =
+    typeof rawDeductedQty === 'number' && Number.isInteger(rawDeductedQty) && rawDeductedQty >= 0
+      ? rawDeductedQty
+      : undefined;
   return {
     id: String(data.id ?? id),
     productId: String(data.productId ?? ''),
@@ -198,7 +209,9 @@ function mapDirectSaleDoc(id: string, data: Record<string, unknown>): DirectSale
     paymentMethod: String(data.paymentMethod ?? 'Cash'),
     note: String(data.note ?? ''),
     createdBy: String(data.createdBy ?? ''),
-    createdAt: toDate(data.createdAt),
+    createdAt: toOptionalDate(data.createdAt),
+    stockDeducted,
+    stockDeductedQty,
   };
 }
 
@@ -392,19 +405,31 @@ export async function fetchAggregatedLedger(stores: StoreAccount[]): Promise<{
   return { transactions, payments, restockOrders, inventoriesByStore };
 }
 
-export async function fetchDirectSales(): Promise<{
+export type DirectSaleCursor = QueryDocumentSnapshot;
+
+export async function fetchDirectSales(options?: {
+  pageSize?: number;
+  cursor?: DirectSaleCursor | null;
+}): Promise<{
   sales: DirectSale[];
   rulesMissing: boolean;
+  hasMore: boolean;
+  nextCursor: DirectSaleCursor | null;
 }> {
+  const pageSize = Math.max(1, Math.min(500, options?.pageSize ?? 200));
   try {
-    const snap = await getDocs(query(collection(db, 'directSales'), limit(500)));
-    const sales = snap.docs
-      .map((d) => mapDirectSaleDoc(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-    return { sales, rulesMissing: false };
+    const constraints = options?.cursor
+      ? [orderBy('createdAt', 'desc'), startAfter(options.cursor), limit(pageSize + 1)]
+      : [orderBy('createdAt', 'desc'), limit(pageSize + 1)];
+    const snap = await getDocs(query(collection(db, 'directSales'), ...constraints));
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const sales = docs.map((d) => mapDirectSaleDoc(d.id, d.data() as Record<string, unknown>));
+    const nextCursor = hasMore ? docs[docs.length - 1] ?? null : null;
+    return { sales, rulesMissing: false, hasMore, nextCursor };
   } catch (err) {
     if (isPermissionDeniedError(err)) {
-      return { sales: [], rulesMissing: true };
+      return { sales: [], rulesMissing: true, hasMore: false, nextCursor: null };
     }
     handleFirestoreError(err, OperationType.LIST, 'directSales');
   }
@@ -431,7 +456,10 @@ export async function initializeInitialCatalog(existingProducts: CatalogProduct[
         updatedAt: serverTimestamp(),
       });
       count += 1;
-    } else if (existing.customerPrice === existing.wholesalePrice && item.customerPrice !== item.wholesalePrice) {
+    } else if (
+      existing.customerPrice === null ||
+      (existing.customerPrice === existing.wholesalePrice && item.customerPrice !== item.wholesalePrice)
+    ) {
       // Backfill customerPrice on existing Store Owner catalog docs without touching custom prices
       batch.update(doc(db, 'catalog', item.id), {
         customerPrice: item.customerPrice,
@@ -942,6 +970,14 @@ export async function sendStoreNotification(params: {
   }
 }
 
+export class DirectSalePermissionError extends Error {
+  readonly permissionDenied = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'DirectSalePermissionError';
+  }
+}
+
 export async function recordDirectSale(params: {
   adminUid: string;
   saleId: string;
@@ -952,66 +988,193 @@ export async function recordDirectSale(params: {
   paymentMethod: string;
   note: string;
   deductGlobalSupply: boolean;
-}): Promise<DirectSale> {
-  // STRICT: Direct customer sales ALWAYS use customerPrice (retail selling price), NOT wholesalePrice.
-  const unitPrice = Math.max(0, Math.round(params.product.customerPrice));
-  const check = calculateDirectSaleTotal(params.quantity, unitPrice);
-  if (!check.ok) throw new Error(check.error);
+}): Promise<{ sale: DirectSale; duplicate: boolean }> {
+  if (!FIRESTORE_ID_REGEX.test(params.saleId)) {
+    throw new Error('Invalid direct sale ID.');
+  }
+
+  const inputCheck = validateDirectSaleInput({
+    productId: params.product.id,
+    productName: params.product.name,
+    quantity: params.quantity,
+    customerName: params.customerName,
+    customerPhone: params.customerPhone,
+    paymentMethod: params.paymentMethod,
+    note: params.note,
+    allowedPaymentMethods: PAYMENT_METHODS,
+  });
+  if (!inputCheck.ok) {
+    throw new Error(inputCheck.error);
+  }
+  const fields = inputCheck.value;
 
   const saleRef = doc(db, 'directSales', params.saleId);
-  const catalogRef = doc(db, 'catalog', params.product.id);
+  const catalogRef = doc(db, 'catalog', fields.productId);
 
   try {
-    await runTransaction(db, async (tx) => {
-      if ((await tx.get(saleRef)).exists()) {
-        throw new Error('Duplicate direct sale prevented.');
+    const txResult = await runTransaction(db, async (tx) => {
+      const existingSaleSnap = await tx.get(saleRef);
+      if (existingSaleSnap.exists()) {
+        // Idempotent retry (e.g. after network timeout): return existing sale without double-deducting stock
+        return {
+          duplicate: true as const,
+          existingSale: mapDirectSaleDoc(
+            existingSaleSnap.id,
+            existingSaleSnap.data() as Record<string, unknown>
+          ),
+        };
       }
-      const catSnap = params.deductGlobalSupply ? await tx.get(catalogRef) : null;
-      tx.set(saleRef, {
+
+      // ALWAYS read the authoritative catalog document inside the transaction
+      const catSnap = await tx.get(catalogRef);
+      if (!catSnap.exists()) {
+        throw new Error('Selected product no longer exists in the catalog.');
+      }
+
+      const catData = catSnap.data() as Record<string, unknown>;
+      // STRICT: Always use authoritative Firestore customerPrice; NEVER fall back to wholesalePrice.
+      const authoritativeCustomerPrice = parseAuthoritativeCustomerPrice(catData.customerPrice);
+      const priceCheck = calculateDirectSaleTotal(fields.quantity, authoritativeCustomerPrice);
+      if (!priceCheck.ok) {
+        throw new Error(priceCheck.error);
+      }
+
+      const authoritativeNameRaw = String(catData.name ?? '').trim();
+      if (!authoritativeNameRaw) {
+        throw new Error('Selected product is missing a valid name in catalog.');
+      }
+      const authoritativeName = authoritativeNameRaw.slice(0, 120);
+
+      const stockPlan = planDirectSaleStockDeduction({
+        catalogExists: true,
+        availableSupply: num(catData.availableSupply),
+        quantity: fields.quantity,
+        deductGlobalSupply: params.deductGlobalSupply,
+      });
+      if (!stockPlan.ok) {
+        throw new Error(stockPlan.error);
+      }
+
+      const payload = {
         id: params.saleId,
-        productId: params.product.id,
-        productName: params.product.name.slice(0, 120),
-        quantity: params.quantity,
-        unitPrice,
-        totalAmount: check.totalAmount,
-        customerName: params.customerName.trim().slice(0, 100),
-        customerPhone: params.customerPhone.trim().slice(0, 24),
-        paymentMethod: params.paymentMethod.slice(0, 40),
-        note: params.note.trim().slice(0, 300),
+        productId: fields.productId,
+        productName: authoritativeName,
+        quantity: fields.quantity,
+        unitPrice: priceCheck.unitPrice,
+        totalAmount: priceCheck.totalAmount,
+        customerName: fields.customerName,
+        customerPhone: fields.customerPhone,
+        paymentMethod: fields.paymentMethod,
+        note: fields.note,
+        stockDeducted: stockPlan.stockDeducted,
+        stockDeductedQty: stockPlan.stockDeductedQty,
         createdBy: params.adminUid,
         createdAt: serverTimestamp(),
-      });
-      if (catSnap && catSnap.exists()) {
-        const currentAvail = num((catSnap.data() as Record<string, unknown>).availableSupply);
+      };
+
+      tx.set(saleRef, payload);
+
+      if (stockPlan.stockDeducted) {
         tx.update(catalogRef, {
-          availableSupply: Math.max(0, currentAvail - params.quantity),
+          availableSupply: stockPlan.nextAvailableSupply,
           updatedAt: serverTimestamp(),
         });
       }
+
+      return {
+        duplicate: false as const,
+        fallbackSale: {
+          id: params.saleId,
+          productId: fields.productId,
+          productName: authoritativeName,
+          quantity: fields.quantity,
+          unitPrice: priceCheck.unitPrice,
+          totalAmount: priceCheck.totalAmount,
+          customerName: fields.customerName,
+          customerPhone: fields.customerPhone,
+          paymentMethod: fields.paymentMethod,
+          note: fields.note,
+          createdBy: params.adminUid,
+          createdAt: null,
+          stockDeducted: stockPlan.stockDeducted,
+          stockDeductedQty: stockPlan.stockDeductedQty,
+        } satisfies DirectSale,
+      };
     });
 
-    return {
-      id: params.saleId,
-      productId: params.product.id,
-      productName: params.product.name,
-      quantity: params.quantity,
-      unitPrice,
-      totalAmount: check.totalAmount,
-      customerName: params.customerName.trim(),
-      customerPhone: params.customerPhone.trim(),
-      paymentMethod: params.paymentMethod,
-      note: params.note.trim(),
-      createdBy: params.adminUid,
-      createdAt: new Date(),
-    };
+    if (txResult.duplicate) {
+      return { sale: txResult.existingSale, duplicate: true };
+    }
+
+    // Read back committed document to obtain the authoritative server createdAt timestamp
+    try {
+      const committedSnap = await getDoc(saleRef);
+      if (committedSnap.exists()) {
+        return {
+          sale: mapDirectSaleDoc(
+            committedSnap.id,
+            committedSnap.data() as Record<string, unknown>
+          ),
+          duplicate: false,
+        };
+      }
+    } catch {
+      // If read-back fails transiently after commit, fall back cleanly to the validated payload
+    }
+
+    return { sale: txResult.fallbackSale, duplicate: false };
   } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      console.error('Direct sale permission denied:', err);
+      throw new DirectSalePermissionError(
+        'Missing or insufficient permissions to save to /directSales. Verify your Firestore rules include the updated /directSales block.'
+      );
+    }
     handleFirestoreError(err, OperationType.CREATE, `directSales/${params.saleId}`);
   }
 }
 
-export async function deleteDirectSale(saleId: string): Promise<void> {
+export async function deleteDirectSale(saleId: string): Promise<{
+  restoredQty: number;
+  productMissing: boolean;
+}> {
+  if (!FIRESTORE_ID_REGEX.test(saleId)) {
+    throw new Error('Invalid direct sale ID.');
+  }
+
+  const saleRef = doc(db, 'directSales', saleId);
+
   try {
-    await deleteDoc(doc(db, 'directSales', saleId));
+    return await runTransaction(db, async (tx) => {
+      const saleSnap = await tx.get(saleRef);
+      if (!saleSnap.exists()) {
+        throw new Error('This direct sale entry has already been removed.');
+      }
+
+      const saleData = saleSnap.data() as Record<string, unknown>;
+      const restoreQty = resolveStockRestoreQty({
+        stockDeducted: saleData.stockDeducted,
+        stockDeductedQty: saleData.stockDeductedQty,
+      });
+
+      const productId = String(saleData.productId ?? '').trim();
+      const canRestore = restoreQty > 0 && FIRESTORE_ID_REGEX.test(productId);
+      const catalogRef = canRestore ? doc(db, 'catalog', productId) : null;
+      const catSnap = catalogRef ? await tx.get(catalogRef) : null;
+
+      tx.delete(saleRef);
+
+      if (catalogRef && catSnap && catSnap.exists()) {
+        const currentAvail = num((catSnap.data() as Record<string, unknown>).availableSupply);
+        tx.update(catalogRef, {
+          availableSupply: Math.max(0, currentAvail) + restoreQty,
+          updatedAt: serverTimestamp(),
+        });
+        return { restoredQty: restoreQty, productMissing: false };
+      }
+
+      return { restoredQty: 0, productMissing: canRestore };
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `directSales/${saleId}`);
   }

@@ -159,7 +159,9 @@ export const INITIAL_GYPCRAFT_CATALOG: readonly CatalogProduct[] = [
 ];
 
 export const INITIAL_CUSTOMER_PRICE_BY_ID: Record<string, number> = Object.fromEntries(
-  INITIAL_GYPCRAFT_CATALOG.map((p) => [p.id, p.customerPrice])
+  INITIAL_GYPCRAFT_CATALOG.filter(
+    (p): p is CatalogProduct & { customerPrice: number } => p.customerPrice !== null
+  ).map((p) => [p.id, p.customerPrice])
 );
 
 export const PAYMENT_ARRANGEMENT_LABELS: Record<
@@ -171,27 +173,42 @@ export const PAYMENT_ARRANGEMENT_LABELS: Record<
   prepaid: { label: 'Full Prepaid', shortLabel: 'Full Prepaid' },
 };
 
-export const DIRECT_SALES_RULES_SNIPPET = `    function isValidDirectSale(data, saleId) {
+export const DIRECT_SALES_RULES_SNIPPET = `    function isValidPaymentMethod(val) {
+      return val in ['Cash', 'bKash', 'Nagad', 'Bank Transfer', 'Rocket', 'Other'];
+    }
+    function isValidCustomerPhone(val) {
+      return val is string
+        && val.size() <= 24
+        && (val.size() == 0 || val.matches('^[0-9+\\\\-()\\\\s]{6,24}$'));
+    }
+
+    function isValidDirectSale(data, saleId) {
       return data.keys().hasAll([
           'id', 'productId', 'productName', 'quantity', 'unitPrice',
           'totalAmount', 'customerName', 'customerPhone', 'paymentMethod',
-          'note', 'createdBy', 'createdAt'
+          'note', 'stockDeducted', 'stockDeductedQty', 'createdBy', 'createdAt'
         ])
         && data.keys().hasOnly([
           'id', 'productId', 'productName', 'quantity', 'unitPrice',
           'totalAmount', 'customerName', 'customerPhone', 'paymentMethod',
-          'note', 'createdBy', 'createdAt'
+          'note', 'stockDeducted', 'stockDeductedQty', 'createdBy', 'createdAt'
         ])
         && data.id == saleId
         && isValidId(data.productId)
         && isNonEmptyString(data.productName, 1, 120)
         && isPositiveInt(data.quantity)
-        && isNonNegativeNumber(data.unitPrice)
+        && (data.unitPrice is int || data.unitPrice is float) && data.unitPrice > 0
         && data.totalAmount == data.quantity * data.unitPrice
         && data.customerName is string && data.customerName.size() <= 100
-        && data.customerPhone is string && data.customerPhone.size() <= 24
-        && isNonEmptyString(data.paymentMethod, 1, 40)
+        && isValidCustomerPhone(data.customerPhone)
+        && isValidPaymentMethod(data.paymentMethod)
         && data.note is string && data.note.size() <= 300
+        && data.stockDeducted is bool
+        && data.stockDeductedQty is int && data.stockDeductedQty >= 0 && data.stockDeductedQty <= 100000
+        && (
+          (data.stockDeducted == true && data.stockDeductedQty == data.quantity)
+          || (data.stockDeducted == false && data.stockDeductedQty == 0)
+        )
         && data.createdBy == request.auth.uid;
     }
 
@@ -203,5 +220,6 @@ export const DIRECT_SALES_RULES_SNIPPET = `    function isValidDirectSale(data, 
         && isAdmin()
         && isValidDirectSale(incoming(), saleId)
         && incoming().createdAt == request.time;
-      allow update, delete: if isValidId(saleId) && isAdmin();
+      allow update: if false;
+      allow delete: if isValidId(saleId) && isAdmin();
     }`;
