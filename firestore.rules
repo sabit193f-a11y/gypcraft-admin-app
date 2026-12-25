@@ -1,0 +1,168 @@
+rules_version = '2';
+
+// Reference Firestore rules compatible with the existing GypCraft Store Owner App
+// PLUS the new /directSales/{saleId} collection for the Admin App.
+// Do NOT deploy blindly without reviewing against your live Store Owner App rules.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isNonEmptyString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+    function isNonNegativeNumber(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+    function isPositiveInt(val) {
+      return val is int && val > 0 && val <= 100000;
+    }
+    function isValidArrangement(val) {
+      return val in ['pay_after_sale', 'partial_advance', 'prepaid'];
+    }
+    function isNotRevoked() {
+      return request.auth != null
+        && !exists(/databases/$(database)/documents/revokedUsers/$(request.auth.uid));
+    }
+    function isActiveUser() {
+      return isSignedIn() && isNotRevoked();
+    }
+    function isAdmin() {
+      return isActiveUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function isStoreOwner(storeId) {
+      return isActiveUser() && request.auth.uid == storeId;
+    }
+
+    function isValidDirectSale(data, saleId) {
+      return data.keys().hasAll([
+          'id', 'productId', 'productName', 'quantity', 'unitPrice',
+          'totalAmount', 'customerName', 'customerPhone', 'paymentMethod',
+          'note', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'productId', 'productName', 'quantity', 'unitPrice',
+          'totalAmount', 'customerName', 'customerPhone', 'paymentMethod',
+          'note', 'createdBy', 'createdAt'
+        ])
+        && data.id == saleId
+        && isValidId(data.productId)
+        && isNonEmptyString(data.productName, 1, 120)
+        && isPositiveInt(data.quantity)
+        && isNonNegativeNumber(data.unitPrice)
+        && data.totalAmount == data.quantity * data.unitPrice
+        && data.customerName is string && data.customerName.size() <= 100
+        && data.customerPhone is string && data.customerPhone.size() <= 24
+        && isNonEmptyString(data.paymentMethod, 1, 40)
+        && data.note is string && data.note.size() <= 300
+        && data.createdBy == request.auth.uid;
+    }
+
+    function isValidRevokedUserData(data, uid) {
+      return data.keys().hasAll(['uid', 'reason', 'revokedBy', 'revokedAt'])
+        && data.keys().hasOnly(['uid', 'reason', 'revokedBy', 'revokedAt'])
+        && data.uid == uid
+        && data.reason in ['deleted', 'disabled', 'suspended', 'security_revocation']
+        && isNonEmptyString(data.revokedBy, 1, 128);
+    }
+
+    match /config/{docId} {
+      allow get: if isValidId(docId) && isActiveUser();
+      allow list: if false;
+      allow write: if isValidId(docId) && isAdmin();
+    }
+
+    match /catalog/{productId} {
+      allow get: if isSignedIn() && isValidId(productId) && (
+        (isNotRevoked() && resource != null && resource.data.active == true)
+        || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        (isNotRevoked() && resource.data.active == true)
+        || isAdmin()
+      );
+      allow write: if isValidId(productId) && isAdmin();
+    }
+
+    // Admin registry is strictly read-only for checking own status
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isActiveUser() && request.auth.uid == adminUid;
+      allow list, create, update, delete: if false;
+    }
+
+    match /revokedUsers/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(uid)
+        && isAdmin()
+        && isValidRevokedUserData(incoming(), uid)
+        && incoming().revokedBy == request.auth.uid
+        && incoming().revokedAt == request.time;
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // New collection for GypCraft Admin Direct Customer Sales (retail selling price)
+    match /directSales/{saleId} {
+      allow get: if isValidId(saleId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(saleId)
+        && isAdmin()
+        && isValidDirectSale(incoming(), saleId)
+        && incoming().createdAt == request.time;
+      allow update, delete: if isValidId(saleId) && isAdmin();
+    }
+
+    match /stores/{storeId} {
+      allow get: if isValidId(storeId) && (isStoreOwner(storeId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(storeId) && isStoreOwner(storeId);
+      allow update: if isValidId(storeId) && isAdmin();
+      allow delete: if false;
+
+      match /inventory/{productId} {
+        allow get: if isValidId(storeId) && isValidId(productId) && (isStoreOwner(storeId) || isAdmin());
+        allow list: if (isStoreOwner(storeId) || isAdmin()) && resource.data.storeId == storeId;
+        allow create, update: if isValidId(storeId) && isValidId(productId) && isAdmin();
+        allow delete: if false;
+      }
+
+      match /transactions/{transactionId} {
+        allow get: if isValidId(storeId) && isValidId(transactionId) && (isStoreOwner(storeId) || isAdmin());
+        allow list: if (isStoreOwner(storeId) || isAdmin()) && resource.data.storeId == storeId;
+        allow create, update, delete: if isValidId(storeId) && isValidId(transactionId) && isAdmin();
+      }
+
+      match /payments/{paymentId} {
+        allow get: if isValidId(storeId) && isValidId(paymentId) && (isStoreOwner(storeId) || isAdmin());
+        allow list: if (isStoreOwner(storeId) || isAdmin()) && resource.data.storeId == storeId;
+        allow create, update, delete: if isValidId(storeId) && isValidId(paymentId) && isAdmin();
+      }
+
+      match /restockOrders/{orderId} {
+        allow get: if isValidId(storeId) && isValidId(orderId) && (isStoreOwner(storeId) || isAdmin());
+        allow list: if (isStoreOwner(storeId) || isAdmin()) && resource.data.storeId == storeId;
+        allow update, delete: if isValidId(storeId) && isValidId(orderId) && isAdmin();
+      }
+
+      match /notifications/{notificationId} {
+        allow get: if isValidId(storeId) && isValidId(notificationId) && (isStoreOwner(storeId) || isAdmin());
+        allow list: if (isStoreOwner(storeId) || isAdmin()) && resource.data.storeId == storeId;
+        allow create, update, delete: if isValidId(storeId) && isValidId(notificationId) && isAdmin();
+      }
+    }
+  }
+}

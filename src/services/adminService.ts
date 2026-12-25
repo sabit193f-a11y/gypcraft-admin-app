@@ -1,0 +1,1018 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import { INITIAL_CUSTOMER_PRICE_BY_ID, INITIAL_GYPCRAFT_CATALOG } from '../constants/catalog';
+import type {
+  AdminMember,
+  CatalogProduct,
+  DirectSale,
+  NotificationCategory,
+  PaymentArrangement,
+  RestockOrder,
+  RestockOrderStatus,
+  RevokedUser,
+  StoreAccount,
+  StoreAccountStatus,
+  StoreInventoryItem,
+  StorePayment,
+  StoreSubData,
+  StoreTransaction,
+} from '../types/models';
+import {
+  calculateDirectSaleTotal,
+  calculateDueAdjustment,
+  calculatePaymentApplication,
+  sanitizeImageUrl,
+} from '../utils/adminLedger';
+import { db, handleFirestoreError, isPermissionDeniedError, OperationType, storage } from './firebase';
+
+function toDate(value: unknown): Date {
+  if (value instanceof Timestamp) return value.toDate();
+  if (value instanceof Date) return value;
+  if (typeof value === 'string' || typeof value === 'number') {
+    const d = new Date(value);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  return new Date();
+}
+
+function toOptionalDate(value: unknown): Date | null {
+  if (!value) return null;
+  if (value instanceof Timestamp) return value.toDate();
+  if (value instanceof Date) return value;
+  const d = new Date(String(value));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function num(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function mapCatalogDoc(id: string, data: Record<string, unknown>): CatalogProduct {
+  const wholesalePrice = num(data.wholesalePrice);
+  const rawCustomer = data.customerPrice;
+  const fallbackCustomer = INITIAL_CUSTOMER_PRICE_BY_ID[id] ?? wholesalePrice;
+  const customerPrice =
+    rawCustomer !== undefined && rawCustomer !== null && Number.isFinite(Number(rawCustomer))
+      ? num(rawCustomer)
+      : fallbackCustomer;
+  return {
+    id,
+    name: String(data.name ?? id),
+    category: String(data.category ?? 'Other'),
+    wholesalePrice,
+    customerPrice,
+    availableSupply: num(data.availableSupply),
+    imagePath: sanitizeImageUrl(String(data.imagePath ?? '')),
+    sortOrder: num(data.sortOrder) || 99,
+    active: data.active !== false,
+    updatedAt: toOptionalDate(data.updatedAt),
+  };
+}
+
+function mapStoreDoc(id: string, data: Record<string, unknown>): StoreAccount {
+  return {
+    storeId: String(data.storeId ?? id),
+    ownerUid: String(data.ownerUid ?? id),
+    storeName: String(data.storeName ?? 'Unnamed Store'),
+    ownerName: String(data.ownerName ?? '—'),
+    email: String(data.email ?? ''),
+    phone: String(data.phone ?? ''),
+    address: String(data.address ?? ''),
+    paymentArrangement:
+      data.paymentArrangement === 'partial_advance' || data.paymentArrangement === 'prepaid'
+        ? data.paymentArrangement
+        : 'pay_after_sale',
+    outstandingDue: num(data.outstandingDue),
+    advanceBalance: num(data.advanceBalance),
+    totalStock: num(data.totalStock),
+    totalSupplied: num(data.totalSupplied),
+    totalSold: num(data.totalSold),
+    totalDamaged: num(data.totalDamaged),
+    totalSalesAmount: num(data.totalSalesAmount),
+    totalPaymentsReceived: num(data.totalPaymentsReceived),
+    whatsappNumber: String(data.whatsappNumber ?? ''),
+    pinHash: String(data.pinHash ?? ''),
+    pinEnabled: Boolean(data.pinEnabled),
+    accountStatus:
+      data.accountStatus === 'disabled' || data.accountStatus === 'blacklisted'
+        ? data.accountStatus
+        : 'active',
+    accountStatusReason: data.accountStatusReason ? String(data.accountStatusReason) : undefined,
+    fcmToken: data.fcmToken ? String(data.fcmToken) : undefined,
+    createdAt: toOptionalDate(data.createdAt),
+    updatedAt: toOptionalDate(data.updatedAt),
+  };
+}
+
+function mapTransactionDoc(id: string, data: Record<string, unknown>, storeName?: string): StoreTransaction {
+  return {
+    id: String(data.id ?? id),
+    storeId: String(data.storeId ?? ''),
+    storeName,
+    type:
+      data.type === 'supply' ||
+      data.type === 'sale' ||
+      data.type === 'damage' ||
+      data.type === 'payment' ||
+      data.type === 'due_adjustment'
+        ? data.type
+        : 'supply',
+    productId: String(data.productId ?? ''),
+    productName: String(data.productName ?? ''),
+    quantity: num(data.quantity),
+    unitPrice: num(data.unitPrice),
+    totalAmount: num(data.totalAmount),
+    dueDelta: num(data.dueDelta),
+    advanceUsed: num(data.advanceUsed),
+    paymentArrangement:
+      data.paymentArrangement === 'partial_advance' || data.paymentArrangement === 'prepaid'
+        ? data.paymentArrangement
+        : 'pay_after_sale',
+    note: String(data.note ?? ''),
+    createdBy: String(data.createdBy ?? ''),
+    createdAt: toDate(data.createdAt),
+  };
+}
+
+function mapPaymentDoc(id: string, data: Record<string, unknown>, storeName?: string): StorePayment {
+  return {
+    id: String(data.id ?? id),
+    storeId: String(data.storeId ?? ''),
+    storeName,
+    amount: num(data.amount),
+    previousDue: num(data.previousDue),
+    remainingDue: num(data.remainingDue),
+    method: String(data.method ?? 'Cash'),
+    reference: String(data.reference ?? ''),
+    note: String(data.note ?? ''),
+    confirmedBy: String(data.confirmedBy ?? ''),
+    createdAt: toDate(data.createdAt),
+  };
+}
+
+function mapOrderDoc(id: string, data: Record<string, unknown>): RestockOrder {
+  return {
+    id: String(data.id ?? id),
+    storeId: String(data.storeId ?? ''),
+    storeName: String(data.storeName ?? ''),
+    itemsSummary: String(data.itemsSummary ?? ''),
+    totalUnits: num(data.totalUnits),
+    estimatedTotal: num(data.estimatedTotal),
+    status:
+      data.status === 'confirmed' || data.status === 'dispatched' || data.status === 'cancelled'
+        ? data.status
+        : 'whatsapp_draft',
+    whatsappNumber: String(data.whatsappNumber ?? ''),
+    createdAt: toDate(data.createdAt),
+  };
+}
+
+function mapDirectSaleDoc(id: string, data: Record<string, unknown>): DirectSale {
+  return {
+    id: String(data.id ?? id),
+    productId: String(data.productId ?? ''),
+    productName: String(data.productName ?? ''),
+    quantity: num(data.quantity),
+    unitPrice: num(data.unitPrice),
+    totalAmount: num(data.totalAmount),
+    customerName: String(data.customerName ?? ''),
+    customerPhone: String(data.customerPhone ?? ''),
+    paymentMethod: String(data.paymentMethod ?? 'Cash'),
+    note: String(data.note ?? ''),
+    createdBy: String(data.createdBy ?? ''),
+    createdAt: toDate(data.createdAt),
+  };
+}
+
+/**
+ * Verifies admin authorization strictly via read-only lookup of /admins/{uid}
+ * and ensures the user is not listed in /revokedUsers/{uid}.
+ * Never creates or modifies /admins/* from client code.
+ */
+export async function verifyAdminAccess(uid: string): Promise<{
+  allowed: boolean;
+  revoked: boolean;
+  member: AdminMember | null;
+}> {
+  try {
+    const revSnap = await getDoc(doc(db, 'revokedUsers', uid));
+    if (revSnap.exists()) {
+      return { allowed: false, revoked: true, member: null };
+    }
+  } catch (err) {
+    if (!isPermissionDeniedError(err)) {
+      console.warn('Revocation check warning:', err);
+    }
+  }
+
+  try {
+    const adminSnap = await getDoc(doc(db, 'admins', uid));
+    if (!adminSnap.exists()) {
+      return { allowed: false, revoked: false, member: null };
+    }
+    const data = adminSnap.data();
+    return {
+      allowed: true,
+      revoked: false,
+      member: {
+        uid,
+        email: data.email ? String(data.email) : undefined,
+        role: data.role === 'super_admin' ? 'super_admin' : 'admin',
+      },
+    };
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      return { allowed: false, revoked: false, member: null };
+    }
+    handleFirestoreError(err, OperationType.GET, `admins/${uid}`);
+  }
+}
+
+export function subscribeStores(
+  onData: (stores: StoreAccount[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'stores';
+  const q = query(collection(db, path), limit(250));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const rows = snap.docs
+        .map((d) => mapStoreDoc(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+      onData(rows);
+    },
+    (error) => {
+      console.error('Stores listener failed:', error);
+      onError(new Error('Could not load store accounts. Verify admin permissions.'));
+    }
+  );
+}
+
+export function subscribeCatalog(
+  onData: (products: CatalogProduct[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'catalog';
+  const q = query(collection(db, path), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const rows = snap.docs
+        .map((d) => mapCatalogDoc(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+      onData(rows);
+    },
+    (error) => {
+      console.error('Catalog listener failed:', error);
+      onError(new Error('Could not load product catalog.'));
+    }
+  );
+}
+
+export function subscribeRevokedUsers(
+  onData: (revoked: Record<string, RevokedUser>) => void
+): Unsubscribe {
+  const q = query(collection(db, 'revokedUsers'), limit(500));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const map: Record<string, RevokedUser> = {};
+      for (const d of snap.docs) {
+        const data = d.data() as Record<string, unknown>;
+        map[d.id] = {
+          uid: String(data.uid ?? d.id),
+          reason:
+            data.reason === 'deleted' ||
+            data.reason === 'disabled' ||
+            data.reason === 'suspended' ||
+            data.reason === 'security_revocation'
+              ? data.reason
+              : 'disabled',
+          revokedBy: String(data.revokedBy ?? ''),
+          revokedAt: toOptionalDate(data.revokedAt),
+        };
+      }
+      onData(map);
+    },
+    (error) => {
+      console.warn('revokedUsers listener warning:', error);
+    }
+  );
+}
+
+export async function fetchStoreSubData(store: StoreAccount): Promise<StoreSubData> {
+  const sid = store.storeId;
+  try {
+    const [invSnap, txSnap, paySnap, orderSnap] = await Promise.all([
+      getDocs(query(collection(db, 'stores', sid, 'inventory'), where('storeId', '==', sid), limit(200))),
+      getDocs(query(collection(db, 'stores', sid, 'transactions'), where('storeId', '==', sid), limit(300))),
+      getDocs(query(collection(db, 'stores', sid, 'payments'), where('storeId', '==', sid), limit(200))),
+      getDocs(query(collection(db, 'stores', sid, 'restockOrders'), where('storeId', '==', sid), limit(100))),
+    ]);
+
+    const inventory: StoreInventoryItem[] = invSnap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        productId: String(data.productId ?? d.id),
+        storeId: String(data.storeId ?? sid),
+        currentStock: num(data.currentStock),
+        totalSupplied: num(data.totalSupplied),
+        totalSold: num(data.totalSold),
+        totalDamaged: num(data.totalDamaged),
+        updatedAt: toOptionalDate(data.updatedAt),
+      };
+    });
+
+    const transactions = txSnap.docs
+      .map((d) => mapTransactionDoc(d.id, d.data() as Record<string, unknown>, store.storeName))
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+    const payments = paySnap.docs
+      .map((d) => mapPaymentDoc(d.id, d.data() as Record<string, unknown>, store.storeName))
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+    const restockOrders = orderSnap.docs
+      .map((d) => mapOrderDoc(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+    return { inventory, transactions, payments, restockOrders };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `stores/${sid}`);
+  }
+}
+
+export async function fetchAggregatedLedger(stores: StoreAccount[]): Promise<{
+  transactions: StoreTransaction[];
+  payments: StorePayment[];
+  restockOrders: RestockOrder[];
+  inventoriesByStore: Record<string, StoreInventoryItem[]>;
+}> {
+  const transactions: StoreTransaction[] = [];
+  const payments: StorePayment[] = [];
+  const restockOrders: RestockOrder[] = [];
+  const inventoriesByStore: Record<string, StoreInventoryItem[]> = {};
+
+  // Bounded concurrency batching to respect Firestore free-tier quota
+  const slice = stores.slice(0, 60);
+  const results = await Promise.allSettled(slice.map((st) => fetchStoreSubData(st)));
+
+  results.forEach((res, idx) => {
+    if (res.status === 'fulfilled') {
+      const store = slice[idx];
+      inventoriesByStore[store.storeId] = res.value.inventory;
+      transactions.push(...res.value.transactions);
+      payments.push(...res.value.payments);
+      restockOrders.push(...res.value.restockOrders);
+    }
+  });
+
+  transactions.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  payments.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  restockOrders.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+  return { transactions, payments, restockOrders, inventoriesByStore };
+}
+
+export async function fetchDirectSales(): Promise<{
+  sales: DirectSale[];
+  rulesMissing: boolean;
+}> {
+  try {
+    const snap = await getDocs(query(collection(db, 'directSales'), limit(500)));
+    const sales = snap.docs
+      .map((d) => mapDirectSaleDoc(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    return { sales, rulesMissing: false };
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      return { sales: [], rulesMissing: true };
+    }
+    handleFirestoreError(err, OperationType.LIST, 'directSales');
+  }
+}
+
+export async function initializeInitialCatalog(existingProducts: CatalogProduct[]): Promise<number> {
+  const existingMap = new Map(existingProducts.map((p) => [p.id, p]));
+  const batch = writeBatch(db);
+  let count = 0;
+
+  for (const item of INITIAL_GYPCRAFT_CATALOG) {
+    const existing = existingMap.get(item.id);
+    if (!existing) {
+      batch.set(doc(db, 'catalog', item.id), {
+        id: item.id,
+        name: item.name,
+        category: item.category,
+        wholesalePrice: item.wholesalePrice,
+        customerPrice: item.customerPrice,
+        availableSupply: item.availableSupply,
+        imagePath: item.imagePath,
+        sortOrder: item.sortOrder,
+        active: item.active,
+        updatedAt: serverTimestamp(),
+      });
+      count += 1;
+    } else if (existing.customerPrice === existing.wholesalePrice && item.customerPrice !== item.wholesalePrice) {
+      // Backfill customerPrice on existing Store Owner catalog docs without touching custom prices
+      batch.update(doc(db, 'catalog', item.id), {
+        customerPrice: item.customerPrice,
+        updatedAt: serverTimestamp(),
+      });
+      count += 1;
+    }
+  }
+
+  if (count === 0) return 0;
+
+  try {
+    await batch.commit();
+    return count;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'catalog');
+  }
+}
+
+export async function saveCatalogProduct(product: {
+  id: string;
+  name: string;
+  category: string;
+  wholesalePrice: number;
+  customerPrice: number;
+  availableSupply: number;
+  imagePath: string;
+  sortOrder: number;
+  active: boolean;
+}): Promise<void> {
+  const path = `catalog/${product.id}`;
+  const cleanImage = sanitizeImageUrl(product.imagePath);
+  try {
+    await setDoc(
+      doc(db, 'catalog', product.id),
+      {
+        id: product.id,
+        name: product.name.trim().slice(0, 100),
+        category: product.category.trim().slice(0, 60) || 'Other',
+        wholesalePrice: Math.max(0, Math.round(product.wholesalePrice)),
+        customerPrice: Math.max(0, Math.round(product.customerPrice)),
+        availableSupply: Math.max(0, Math.round(product.availableSupply)),
+        imagePath: cleanImage,
+        sortOrder: Math.max(1, Math.round(product.sortOrder)),
+        active: product.active,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function removeCatalogProduct(productId: string): Promise<void> {
+  const path = `catalog/${productId}`;
+  try {
+    await deleteDoc(doc(db, 'catalog', productId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+async function compressImageToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the selected image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        const maxDim = 420;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Could not process image.'));
+          return;
+        }
+        ctx.fillStyle = '#FAF7F2';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+        if (dataUrl.length > 140_000) {
+          reject(new Error('Compressed image is still too large. Please use a smaller photo or URL.'));
+          return;
+        }
+        resolve(dataUrl);
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function uploadProductPhoto(file: File, productId: string): Promise<{ url: string; mode: 'storage' | 'inline' }> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid PNG, JPG, or WebP image.');
+  }
+  if (file.size > 6 * 1024 * 1024) {
+    throw new Error('Image must be smaller than 6 MB.');
+  }
+
+  // Try Firebase Storage first (if enabled in the project)
+  try {
+    const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg';
+    const storageRef = ref(storage, `catalog/${productId}_${Date.now()}.${ext}`);
+    await uploadBytes(storageRef, file, { contentType: file.type });
+    const url = await getDownloadURL(storageRef);
+    return { url, mode: 'storage' };
+  } catch {
+    // Graceful free-tier fallback: compact compressed thumbnail (< 140 KB)
+    const dataUrl = await compressImageToDataUrl(file);
+    return { url: dataUrl, mode: 'inline' };
+  }
+}
+
+export async function setStoreAccountStatus(params: {
+  adminUid: string;
+  store: StoreAccount;
+  status: StoreAccountStatus;
+  reason?: string;
+}): Promise<void> {
+  const { adminUid, store, status } = params;
+  const revUid = store.ownerUid || store.storeId;
+  const note = (params.reason ?? '').trim().slice(0, 200);
+
+  try {
+    const batch = writeBatch(db);
+    const revRef = doc(db, 'revokedUsers', revUid);
+    if (status === 'active') {
+      batch.delete(revRef);
+    } else {
+      batch.set(revRef, {
+        uid: revUid,
+        reason: status === 'blacklisted' ? 'suspended' : 'disabled',
+        revokedBy: adminUid,
+        revokedAt: serverTimestamp(),
+      });
+    }
+    batch.update(doc(db, 'stores', store.storeId), {
+      accountStatus: status,
+      accountStatusReason: note || (status === 'active' ? '' : `Marked ${status} by admin`),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `stores/${store.storeId}`);
+  }
+}
+
+export async function updateStorePaymentArrangement(params: {
+  adminUid: string;
+  storeId: string;
+  arrangement: PaymentArrangement;
+  notifId: string;
+}): Promise<void> {
+  const path = `stores/${params.storeId}`;
+  try {
+    const labelMap: Record<PaymentArrangement, string> = {
+      pay_after_sale: 'Pay After Sale',
+      partial_advance: 'Partial Advance Payment',
+      prepaid: 'Full Payment Before Receiving Products',
+    };
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'stores', params.storeId), {
+      paymentArrangement: params.arrangement,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'stores', params.storeId, 'notifications', params.notifId), {
+      id: params.notifId,
+      storeId: params.storeId,
+      category: 'announcement' as NotificationCategory,
+      title: 'Payment Terms Updated',
+      body: `Your GypCraft payment arrangement is now set to ${labelMap[params.arrangement]}.`,
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Atomic supply transaction matching the existing Store Owner App contract (adminContract.ts).
+ */
+export async function adminConfirmSupply(params: {
+  adminUid: string;
+  storeId: string;
+  product: CatalogProduct;
+  quantity: number;
+  txId: string;
+  note?: string;
+  deductGlobalSupply?: boolean;
+}): Promise<void> {
+  if (!Number.isInteger(params.quantity) || params.quantity <= 0) {
+    throw new Error('Supply quantity must be a whole number greater than zero.');
+  }
+  const storeRef = doc(db, 'stores', params.storeId);
+  const invRef = doc(db, 'stores', params.storeId, 'inventory', params.product.id);
+  const txRef = doc(db, 'stores', params.storeId, 'transactions', params.txId);
+  const notifRef = doc(db, 'stores', params.storeId, 'notifications', `notif_${params.txId}`);
+  const catalogRef = doc(db, 'catalog', params.product.id);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const storeSnap = await tx.get(storeRef);
+      if (!storeSnap.exists()) throw new Error('Store account not found.');
+      const dupSnap = await tx.get(txRef);
+      if (dupSnap.exists()) {
+        throw new Error('Duplicate supply transaction prevented.');
+      }
+      const invSnap = await tx.get(invRef);
+      const catSnap = params.deductGlobalSupply ? await tx.get(catalogRef) : null;
+
+      const storeData = storeSnap.data() as Record<string, unknown>;
+      const invData = invSnap.exists()
+        ? (invSnap.data() as Record<string, unknown>)
+        : { currentStock: 0, totalSupplied: 0, totalSold: 0, totalDamaged: 0 };
+
+      const unitPrice = Math.max(0, Math.round(params.product.wholesalePrice));
+      const totalAmount = Math.round(params.quantity * unitPrice);
+
+      tx.set(invRef, {
+        productId: params.product.id,
+        storeId: params.storeId,
+        currentStock: num(invData.currentStock) + params.quantity,
+        totalSupplied: num(invData.totalSupplied) + params.quantity,
+        totalSold: num(invData.totalSold),
+        totalDamaged: num(invData.totalDamaged),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.update(storeRef, {
+        totalStock: num(storeData.totalStock) + params.quantity,
+        totalSupplied: num(storeData.totalSupplied) + params.quantity,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (catSnap && catSnap.exists()) {
+        const currentAvail = num((catSnap.data() as Record<string, unknown>).availableSupply);
+        tx.update(catalogRef, {
+          availableSupply: Math.max(0, currentAvail - params.quantity),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const arrangement: PaymentArrangement =
+        storeData.paymentArrangement === 'partial_advance' || storeData.paymentArrangement === 'prepaid'
+          ? storeData.paymentArrangement
+          : 'pay_after_sale';
+
+      tx.set(txRef, {
+        id: params.txId,
+        storeId: params.storeId,
+        type: 'supply',
+        productId: params.product.id,
+        productName: params.product.name.slice(0, 120),
+        quantity: params.quantity,
+        unitPrice,
+        totalAmount,
+        dueDelta: 0,
+        advanceUsed: 0,
+        paymentArrangement: arrangement,
+        note: (params.note ?? 'Stock supply confirmed by GypCraft Admin.').slice(0, 300),
+        createdBy: params.adminUid,
+        createdAt: serverTimestamp(),
+      });
+
+      tx.set(notifRef, {
+        id: `notif_${params.txId}`,
+        storeId: params.storeId,
+        category: 'supply' as NotificationCategory,
+        title: 'Product Supply Confirmed',
+        body: `${params.quantity} × ${params.product.name} added to your store inventory.`.slice(0, 500),
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `stores/${params.storeId}/transactions/${params.txId}`);
+  }
+}
+
+/**
+ * Atomic offline payment confirmation matching the Store Owner App contract (adminContract.ts).
+ * Uses idempotency key `paymentId` inside runTransaction to prevent duplicate submissions.
+ */
+export async function adminConfirmPayment(params: {
+  adminUid: string;
+  storeId: string;
+  paymentId: string;
+  amount: number;
+  method: string;
+  reference: string;
+  note?: string;
+}): Promise<{ previousDue: number; remainingDue: number; excessAdvance: number }> {
+  const storeRef = doc(db, 'stores', params.storeId);
+  const payRef = doc(db, 'stores', params.storeId, 'payments', params.paymentId);
+  const txRef = doc(db, 'stores', params.storeId, 'transactions', `paytx_${params.paymentId}`);
+  const notifRef = doc(db, 'stores', params.storeId, 'notifications', `notif_${params.paymentId}`);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const storeSnap = await tx.get(storeRef);
+      if (!storeSnap.exists()) throw new Error('Store account not found.');
+      const dupSnap = await tx.get(payRef);
+      if (dupSnap.exists()) {
+        throw new Error('Duplicate payment prevented. This receipt was already recorded.');
+      }
+      const storeData = storeSnap.data() as Record<string, unknown>;
+      const previousDue = num(storeData.outstandingDue);
+      const roundedAmount = Math.round(params.amount);
+      const calc = calculatePaymentApplication(previousDue, roundedAmount);
+      if (!calc.ok) throw new Error(calc.error);
+
+      const newAdvance = num(storeData.advanceBalance) + calc.excessAdvance;
+      const arrangement: PaymentArrangement =
+        storeData.paymentArrangement === 'partial_advance' || storeData.paymentArrangement === 'prepaid'
+          ? storeData.paymentArrangement
+          : 'pay_after_sale';
+
+      tx.update(storeRef, {
+        outstandingDue: calc.remainingDue,
+        advanceBalance: newAdvance,
+        totalPaymentsReceived: num(storeData.totalPaymentsReceived) + roundedAmount,
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(payRef, {
+        id: params.paymentId,
+        storeId: params.storeId,
+        amount: roundedAmount,
+        previousDue,
+        remainingDue: calc.remainingDue,
+        method: params.method.slice(0, 40),
+        reference: params.reference.trim().slice(0, 120),
+        note: (params.note ?? '').trim().slice(0, 300),
+        confirmedBy: params.adminUid,
+        createdAt: serverTimestamp(),
+      });
+
+      tx.set(txRef, {
+        id: `paytx_${params.paymentId}`,
+        storeId: params.storeId,
+        type: 'payment',
+        productId: '',
+        productName: `Payment (${params.method})`.slice(0, 120),
+        quantity: 0,
+        unitPrice: 0,
+        totalAmount: roundedAmount,
+        dueDelta: -calc.appliedToDue,
+        advanceUsed: 0,
+        paymentArrangement: arrangement,
+        note: (params.note?.trim() || (params.reference.trim() ? `Ref: ${params.reference.trim()}` : 'Offline payment confirmed')).slice(0, 300),
+        createdBy: params.adminUid,
+        createdAt: serverTimestamp(),
+      });
+
+      tx.set(notifRef, {
+        id: `notif_${params.paymentId}`,
+        storeId: params.storeId,
+        category: 'payment' as NotificationCategory,
+        title: 'Payment Received & Confirmed',
+        body: `৳${roundedAmount} received via ${params.method}. Previous due: ৳${previousDue} · Remaining due: ৳${calc.remainingDue}.`.slice(0, 500),
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+
+      return {
+        previousDue,
+        remainingDue: calc.remainingDue,
+        excessAdvance: calc.excessAdvance,
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `stores/${params.storeId}/payments/${params.paymentId}`);
+  }
+}
+
+export async function adminAdjustDue(params: {
+  adminUid: string;
+  storeId: string;
+  txId: string;
+  deltaAmount: number;
+  note: string;
+}): Promise<{ nextDue: number; appliedDelta: number }> {
+  const storeRef = doc(db, 'stores', params.storeId);
+  const txRef = doc(db, 'stores', params.storeId, 'transactions', params.txId);
+  const notifRef = doc(db, 'stores', params.storeId, 'notifications', `notif_${params.txId}`);
+  const cleanNote = params.note.trim().slice(0, 300);
+  if (cleanNote.length < 3) {
+    throw new Error('Please enter a short reason for this due adjustment.');
+  }
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const storeSnap = await tx.get(storeRef);
+      if (!storeSnap.exists()) throw new Error('Store account not found.');
+      if ((await tx.get(txRef)).exists()) {
+        throw new Error('Duplicate adjustment prevented.');
+      }
+      const data = storeSnap.data() as Record<string, unknown>;
+      const calc = calculateDueAdjustment(num(data.outstandingDue), params.deltaAmount);
+      if (!calc.ok) throw new Error(calc.error);
+
+      const arrangement: PaymentArrangement =
+        data.paymentArrangement === 'partial_advance' || data.paymentArrangement === 'prepaid'
+          ? data.paymentArrangement
+          : 'pay_after_sale';
+
+      tx.update(storeRef, {
+        outstandingDue: calc.nextDue,
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(txRef, {
+        id: params.txId,
+        storeId: params.storeId,
+        type: 'due_adjustment',
+        productId: '',
+        productName: 'Due Adjustment',
+        quantity: 0,
+        unitPrice: 0,
+        totalAmount: Math.abs(calc.appliedDelta),
+        dueDelta: calc.appliedDelta,
+        advanceUsed: 0,
+        paymentArrangement: arrangement,
+        note: cleanNote,
+        createdBy: params.adminUid,
+        createdAt: serverTimestamp(),
+      });
+
+      tx.set(notifRef, {
+        id: `notif_${params.txId}`,
+        storeId: params.storeId,
+        category: 'due' as NotificationCategory,
+        title: 'Due Balance Adjusted',
+        body: `Your due balance was adjusted by ${calc.appliedDelta >= 0 ? '+' : ''}৳${calc.appliedDelta}. New due: ৳${calc.nextDue}. Note: ${cleanNote}`.slice(0, 500),
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+
+      return { nextDue: calc.nextDue, appliedDelta: calc.appliedDelta };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `stores/${params.storeId}/transactions/${params.txId}`);
+  }
+}
+
+export async function updateRestockOrderStatus(params: {
+  storeId: string;
+  orderId: string;
+  status: RestockOrderStatus;
+  notifId: string;
+}): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'stores', params.storeId, 'restockOrders', params.orderId), {
+      status: params.status,
+    });
+    const labels: Record<RestockOrderStatus, string> = {
+      whatsapp_draft: 'Draft',
+      confirmed: 'Confirmed',
+      dispatched: 'Dispatched',
+      cancelled: 'Cancelled',
+    };
+    batch.set(doc(db, 'stores', params.storeId, 'notifications', params.notifId), {
+      id: params.notifId,
+      storeId: params.storeId,
+      category: 'order' as NotificationCategory,
+      title: `Restock Order ${labels[params.status]}`,
+      body: `Your restock order status has been updated to ${labels[params.status]}.`,
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `stores/${params.storeId}/restockOrders/${params.orderId}`);
+  }
+}
+
+export async function sendStoreNotification(params: {
+  storeId: string;
+  notificationId: string;
+  category: NotificationCategory;
+  title: string;
+  body: string;
+}): Promise<void> {
+  const path = `stores/${params.storeId}/notifications/${params.notificationId}`;
+  try {
+    await setDoc(doc(db, 'stores', params.storeId, 'notifications', params.notificationId), {
+      id: params.notificationId,
+      storeId: params.storeId,
+      category: params.category,
+      title: params.title.trim().slice(0, 120),
+      body: params.body.trim().slice(0, 500),
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function recordDirectSale(params: {
+  adminUid: string;
+  saleId: string;
+  product: CatalogProduct;
+  quantity: number;
+  customerName: string;
+  customerPhone: string;
+  paymentMethod: string;
+  note: string;
+  deductGlobalSupply: boolean;
+}): Promise<DirectSale> {
+  // STRICT: Direct customer sales ALWAYS use customerPrice (retail selling price), NOT wholesalePrice.
+  const unitPrice = Math.max(0, Math.round(params.product.customerPrice));
+  const check = calculateDirectSaleTotal(params.quantity, unitPrice);
+  if (!check.ok) throw new Error(check.error);
+
+  const saleRef = doc(db, 'directSales', params.saleId);
+  const catalogRef = doc(db, 'catalog', params.product.id);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      if ((await tx.get(saleRef)).exists()) {
+        throw new Error('Duplicate direct sale prevented.');
+      }
+      const catSnap = params.deductGlobalSupply ? await tx.get(catalogRef) : null;
+      tx.set(saleRef, {
+        id: params.saleId,
+        productId: params.product.id,
+        productName: params.product.name.slice(0, 120),
+        quantity: params.quantity,
+        unitPrice,
+        totalAmount: check.totalAmount,
+        customerName: params.customerName.trim().slice(0, 100),
+        customerPhone: params.customerPhone.trim().slice(0, 24),
+        paymentMethod: params.paymentMethod.slice(0, 40),
+        note: params.note.trim().slice(0, 300),
+        createdBy: params.adminUid,
+        createdAt: serverTimestamp(),
+      });
+      if (catSnap && catSnap.exists()) {
+        const currentAvail = num((catSnap.data() as Record<string, unknown>).availableSupply);
+        tx.update(catalogRef, {
+          availableSupply: Math.max(0, currentAvail - params.quantity),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+
+    return {
+      id: params.saleId,
+      productId: params.product.id,
+      productName: params.product.name,
+      quantity: params.quantity,
+      unitPrice,
+      totalAmount: check.totalAmount,
+      customerName: params.customerName.trim(),
+      customerPhone: params.customerPhone.trim(),
+      paymentMethod: params.paymentMethod,
+      note: params.note.trim(),
+      createdBy: params.adminUid,
+      createdAt: new Date(),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `directSales/${params.saleId}`);
+  }
+}
+
+export async function deleteDirectSale(saleId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'directSales', saleId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `directSales/${saleId}`);
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "GypCraft Admin",
+  "description": "Operations console for GypCraft to manage store owners, product catalog, supplies, offline payments, due ledgers, direct customer sales, and business reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

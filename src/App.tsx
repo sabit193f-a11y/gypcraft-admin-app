@@ -1,0 +1,471 @@
+import { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import {
+  Banknote,
+  BarChart3,
+  LayoutDashboard,
+  Loader2,
+  LogOut,
+  Menu,
+  Package,
+  ShoppingBag,
+  Store,
+  Truck,
+  X,
+} from 'lucide-react';
+import { AdminAuthScreen } from './components/AdminAuthScreen';
+import { BrandLogo } from './components/BrandLogo';
+import { DirectSalesView } from './components/DirectSalesView';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { OverviewView } from './components/OverviewView';
+import { PaymentsView } from './components/PaymentsView';
+import { ProductsView } from './components/ProductsView';
+import { ReportsView } from './components/ReportsView';
+import { StoresView } from './components/StoresView';
+import { SupplyView } from './components/SupplyView';
+import { ToastStack } from './components/Toast';
+import {
+  fetchAggregatedLedger,
+  fetchDirectSales,
+  subscribeCatalog,
+  subscribeRevokedUsers,
+  subscribeStores,
+  verifyAdminAccess,
+} from './services/adminService';
+import { auth, testConnection } from './services/firebase';
+import type {
+  AdminMember,
+  AdminTab,
+  CatalogProduct,
+  DirectSale,
+  RestockOrder,
+  RevokedUser,
+  StoreAccount,
+  StoreInventoryItem,
+  StorePayment,
+  StoreTransaction,
+  ToastMessage,
+} from './types/models';
+import { generateIdempotencyKey } from './utils/adminLedger';
+
+const NAV_ITEMS: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[] = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'stores', label: 'Stores', icon: Store },
+  { id: 'products', label: 'Products', icon: Package },
+  { id: 'supply', label: 'Supply', icon: Truck },
+  { id: 'payments', label: 'Payments', icon: Banknote },
+  { id: 'direct-sales', label: 'Direct Sales', icon: ShoppingBag },
+  { id: 'reports', label: 'Reports', icon: BarChart3 },
+];
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [adminMember, setAdminMember] = useState<AdminMember | null>(null);
+  const [revokedSelf, setRevokedSelf] = useState(false);
+  const [verifyingAdmin, setVerifyingAdmin] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [preselectedStoreId, setPreselectedStoreId] = useState<string | undefined>(undefined);
+
+  // Live Firestore state
+  const [stores, setStores] = useState<StoreAccount[]>([]);
+  const [products, setProducts] = useState<CatalogProduct[]>([]);
+  const [revokedMap, setRevokedMap] = useState<Record<string, RevokedUser>>({});
+  const [transactions, setTransactions] = useState<StoreTransaction[]>([]);
+  const [payments, setPayments] = useState<StorePayment[]>([]);
+  const [restockOrders, setRestockOrders] = useState<RestockOrder[]>([]);
+  const [inventoriesByStore, setInventoriesByStore] = useState<Record<string, StoreInventoryItem[]>>({});
+  const [directSales, setDirectSales] = useState<DirectSale[]>([]);
+  const [directRulesMissing, setDirectRulesMissing] = useState(false);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
+
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const showToast = useCallback((kind: ToastMessage['kind'], text: string) => {
+    const id = generateIdempotencyKey('toast');
+    setToasts((prev) => [...prev.slice(-3), { id, kind, text }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  // Validate Firestore connectivity once on startup
+  useEffect(() => {
+    void testConnection();
+  }, []);
+
+  // Auth listener + read-only /admins/{uid} authorization check
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      setAdminMember(null);
+      setRevokedSelf(false);
+      if (!nextUser) {
+        setAuthReady(true);
+        return;
+      }
+      setVerifyingAdmin(true);
+      try {
+        const check = await verifyAdminAccess(nextUser.uid);
+        setRevokedSelf(check.revoked);
+        setAdminMember(check.allowed ? check.member : null);
+      } catch (err) {
+        console.error('Admin verification failed:', err);
+        showToast('error', 'Could not verify admin permissions.');
+        setAdminMember(null);
+      } finally {
+        setVerifyingAdmin(false);
+        setAuthReady(true);
+      }
+    });
+    return unsub;
+  }, [showToast]);
+
+  // Attach real-time listeners only after admin authorization is confirmed
+  useEffect(() => {
+    if (!adminMember) {
+      setStores([]);
+      setProducts([]);
+      setRevokedMap({});
+      setTransactions([]);
+      setPayments([]);
+      setRestockOrders([]);
+      setInventoriesByStore({});
+      setDirectSales([]);
+      return;
+    }
+
+    const unsubStores = subscribeStores(
+      (rows) => setStores(rows),
+      (err) => showToast('error', err.message)
+    );
+    const unsubCatalog = subscribeCatalog(
+      (rows) => setProducts(rows),
+      (err) => showToast('error', err.message)
+    );
+    const unsubRevoked = subscribeRevokedUsers((map) => setRevokedMap(map));
+
+    return () => {
+      unsubStores();
+      unsubCatalog();
+      unsubRevoked();
+    };
+  }, [adminMember, showToast]);
+
+  const loadDirectSales = useCallback(async () => {
+    if (!adminMember) return;
+    try {
+      const res = await fetchDirectSales();
+      setDirectSales(res.sales);
+      setDirectRulesMissing(res.rulesMissing);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Failed to load direct sales.');
+    }
+  }, [adminMember, showToast]);
+
+  const refreshLedger = useCallback(async () => {
+    if (!adminMember) return;
+    setLedgerLoading(true);
+    try {
+      const [agg] = await Promise.all([
+        fetchAggregatedLedger(stores),
+        loadDirectSales(),
+      ]);
+      setTransactions(agg.transactions);
+      setPayments(agg.payments);
+      setRestockOrders(agg.restockOrders);
+      setInventoriesByStore(agg.inventoriesByStore);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Failed to sync store ledgers.');
+    } finally {
+      setLedgerLoading(false);
+    }
+  }, [adminMember, stores, loadDirectSales, showToast]);
+
+  // Sync subcollection ledger when stores arrive/change count
+  const storeCount = stores.length;
+  useEffect(() => {
+    if (!adminMember) return;
+    if (storeCount === 0) {
+      void loadDirectSales();
+      return;
+    }
+    void refreshLedger();
+    // Triggered when admin session starts or store list count changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminMember?.uid, storeCount]);
+
+  const navigateTab = (tab: AdminTab, storeId?: string) => {
+    setPreselectedStoreId(storeId);
+    setActiveTab(tab);
+    setMobileMenuOpen(false);
+  };
+
+  const handleLogout = async () => {
+    try {
+      await signOut(auth);
+      setAdminMember(null);
+      setActiveTab('overview');
+    } catch {
+      showToast('error', 'Failed to sign out.');
+    }
+  };
+
+  if (!authReady || verifyingAdmin) {
+    return (
+      <div className="min-h-dvh bg-[#FAF7F2] flex flex-col items-center justify-center gap-3 p-6">
+        <BrandLogo size="lg" />
+        <div className="flex items-center gap-2 text-sm text-[#5A665F]">
+          <Loader2 className="w-4 h-4 animate-spin text-[#1B4332]" />
+          <span>Verifying GypCraft Admin access…</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <ErrorBoundary>
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+        <AdminAuthScreen />
+      </ErrorBoundary>
+    );
+  }
+
+  if (!adminMember) {
+    return (
+      <ErrorBoundary>
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+        <AdminAuthScreen
+          unauthorizedUser={{ uid: user.uid, email: user.email, revoked: revokedSelf }}
+          onSignOut={handleLogout}
+        />
+      </ErrorBoundary>
+    );
+  }
+
+  return (
+    <ErrorBoundary>
+      <div className="min-h-dvh bg-[#FAF7F2] text-[#1A241E] flex">
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:flex fixed inset-y-0 left-0 w-64 bg-white border-r border-[#E5DDD0] flex-col p-5 z-30">
+          <div className="flex items-center gap-3 px-1 pb-6 border-b border-[#EFEAE0]">
+            <BrandLogo size="sm" />
+            <div className="min-w-0">
+              <p className="font-display text-lg font-semibold text-[#1B4332] leading-tight truncate">
+                GypCraft
+              </p>
+              <p className="text-[11px] text-[#5A665F] leading-tight">Admin Console</p>
+            </div>
+          </div>
+
+          <nav aria-label="Admin navigation" className="flex-1 py-5 space-y-1">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigateTab(item.id)}
+                  className={`w-full min-h-[42px] px-3.5 rounded-xl flex items-center gap-3 text-sm transition-colors ${
+                    active
+                      ? 'bg-[#E8F0EC] text-[#1B4332] font-semibold'
+                      : 'text-[#5A665F] hover:bg-[#FAF7F2] hover:text-[#1A241E] font-medium'
+                  }`}
+                >
+                  <Icon className="w-[18px] h-[18px] shrink-0" strokeWidth={active ? 2.2 : 1.8} />
+                  <span className="truncate whitespace-nowrap">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="pt-4 border-t border-[#EFEAE0] space-y-3">
+            <div className="px-2">
+              <p className="text-xs font-semibold text-[#1A241E] truncate">
+                {user.email || adminMember.email || 'Administrator'}
+              </p>
+              <p className="text-[11px] text-[#5A665F] capitalize">
+                {adminMember.role.replace('_', ' ')}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="w-full min-h-[40px] px-3 rounded-xl border border-[#E5DDD0] text-sm font-medium text-[#5A665F] hover:text-[#B42318] hover:border-[#F2C9C5] hover:bg-[#FEF4F3] transition-colors flex items-center justify-center gap-2"
+            >
+              <LogOut className="w-4 h-4" />
+              Sign Out
+            </button>
+          </div>
+        </aside>
+
+        {/* Mobile Slide-Out Drawer */}
+        {mobileMenuOpen && (
+          <div className="lg:hidden fixed inset-0 z-50 flex">
+            <div
+              className="fixed inset-0 bg-black/40"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-hidden="true"
+            />
+            <div className="relative w-72 max-w-[82vw] bg-white h-full flex flex-col p-5 z-10 border-r border-[#E5DDD0]">
+              <div className="flex items-center justify-between pb-4 border-b border-[#EFEAE0]">
+                <div className="flex items-center gap-2.5">
+                  <BrandLogo size="sm" />
+                  <span className="font-display text-lg font-semibold text-[#1B4332]">GypCraft</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Close navigation menu"
+                  className="w-9 h-9 rounded-xl flex items-center justify-center text-[#5A665F] hover:bg-[#F2ECE1]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <nav aria-label="Mobile navigation" className="flex-1 py-4 space-y-1">
+                {NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigateTab(item.id)}
+                      className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm ${
+                        active
+                          ? 'bg-[#E8F0EC] text-[#1B4332] font-semibold'
+                          : 'text-[#5A665F] font-medium'
+                      }`}
+                    >
+                      <Icon className="w-[18px] h-[18px] shrink-0" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="w-full min-h-[42px] rounded-xl border border-[#E5DDD0] text-sm font-medium text-[#5A665F] flex items-center justify-center gap-2"
+              >
+                <LogOut className="w-4 h-4" />
+                Sign Out
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Main Content Area */}
+        <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+          {/* Mobile Sticky Top Bar */}
+          <header className="lg:hidden sticky top-0 z-20 h-14 px-4 bg-[#FAF7F2]/95 backdrop-blur-md border-b border-[#E5DDD0] flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Open navigation menu"
+                className="w-9 h-9 rounded-xl flex items-center justify-center text-[#1B4332] hover:bg-[#F2ECE1]"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              <span className="font-display text-lg font-semibold text-[#1B4332] whitespace-nowrap">
+                GypCraft Admin
+              </span>
+            </div>
+            <BrandLogo size="sm" />
+          </header>
+
+          <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto gc-page-in" key={activeTab}>
+            {activeTab === 'overview' && (
+              <OverviewView
+                stores={stores}
+                products={products}
+                transactions={transactions}
+                payments={payments}
+                directSales={directSales}
+                ledgerLoading={ledgerLoading}
+                onRefreshLedger={() => void refreshLedger()}
+                onNavigate={(tab) => navigateTab(tab)}
+              />
+            )}
+
+            {activeTab === 'stores' && (
+              <StoresView
+                adminUid={user.uid}
+                stores={stores}
+                products={products}
+                revokedMap={revokedMap}
+                onToast={showToast}
+                onRefreshLedger={() => void refreshLedger()}
+                onQuickSupply={(sid) => navigateTab('supply', sid)}
+                onQuickPayment={(sid) => navigateTab('payments', sid)}
+              />
+            )}
+
+            {activeTab === 'products' && (
+              <ProductsView products={products} onToast={showToast} />
+            )}
+
+            {activeTab === 'supply' && (
+              <SupplyView
+                adminUid={user.uid}
+                stores={stores}
+                products={products}
+                transactions={transactions}
+                inventoriesByStore={inventoriesByStore}
+                restockOrders={restockOrders}
+                preselectedStoreId={preselectedStoreId}
+                onToast={showToast}
+                onRefreshLedger={() => void refreshLedger()}
+              />
+            )}
+
+            {activeTab === 'payments' && (
+              <PaymentsView
+                adminUid={user.uid}
+                stores={stores}
+                payments={payments}
+                preselectedStoreId={preselectedStoreId}
+                onToast={showToast}
+                onRefreshLedger={() => void refreshLedger()}
+              />
+            )}
+
+            {activeTab === 'direct-sales' && (
+              <DirectSalesView
+                adminUid={user.uid}
+                products={products}
+                sales={directSales}
+                rulesMissing={directRulesMissing}
+                onSalesChange={setDirectSales}
+                onReload={() => void loadDirectSales()}
+                onToast={showToast}
+              />
+            )}
+
+            {activeTab === 'reports' && (
+              <ReportsView
+                stores={stores}
+                products={products}
+                transactions={transactions}
+                payments={payments}
+                directSales={directSales}
+                onToast={showToast}
+              />
+            )}
+          </main>
+        </div>
+      </div>
+    </ErrorBoundary>
+  );
+}
