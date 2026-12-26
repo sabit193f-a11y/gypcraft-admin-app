@@ -28,7 +28,6 @@ import {
   fetchAggregatedLedger,
   fetchDirectSales,
   subscribeCatalog,
-  subscribeRevokedUsers,
   subscribeStores,
   verifyAdminAccess,
   type DirectSaleCursor,
@@ -40,7 +39,6 @@ import type {
   CatalogProduct,
   DirectSale,
   RestockOrder,
-  RevokedUser,
   StoreAccount,
   StoreInventoryItem,
   StorePayment,
@@ -73,7 +71,6 @@ export default function App() {
   // Live Firestore state
   const [stores, setStores] = useState<StoreAccount[]>([]);
   const [products, setProducts] = useState<CatalogProduct[]>([]);
-  const [revokedMap, setRevokedMap] = useState<Record<string, RevokedUser>>({});
   const [transactions, setTransactions] = useState<StoreTransaction[]>([]);
   const [payments, setPayments] = useState<StorePayment[]>([]);
   const [restockOrders, setRestockOrders] = useState<RestockOrder[]>([]);
@@ -138,7 +135,6 @@ export default function App() {
     if (!adminMember) {
       setStores([]);
       setProducts([]);
-      setRevokedMap({});
       setTransactions([]);
       setPayments([]);
       setRestockOrders([]);
@@ -159,12 +155,10 @@ export default function App() {
       (rows) => setProducts(rows),
       (err) => showToast('error', err.message)
     );
-    const unsubRevoked = subscribeRevokedUsers((map) => setRevokedMap(map));
 
     return () => {
       unsubStores();
       unsubCatalog();
-      unsubRevoked();
     };
   }, [adminMember, showToast]);
 
@@ -462,8 +456,7 @@ export default function App() {
                 adminUid={user.uid}
                 stores={stores}
                 products={products}
-                revokedMap={revokedMap}
-                onToast={showToast}
+                      onToast={showToast}
                 onRefreshLedger={() => void refreshLedger()}
                 onQuickSupply={(sid) => navigateTab('supply', sid)}
                 onQuickPayment={(sid) => navigateTab('payments', sid)}
