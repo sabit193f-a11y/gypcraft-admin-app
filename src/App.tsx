@@ -9,6 +9,7 @@ import {
   Menu,
   Package,
   ShoppingBag,
+  Settings,
   Store,
   Truck,
   X,
@@ -23,6 +24,7 @@ import { ProductsView } from './components/ProductsView';
 import { ReportsView } from './components/ReportsView';
 import { StoresView } from './components/StoresView';
 import { SupplyView } from './components/SupplyView';
+import { SettingsView } from './components/SettingsView';
 import { ToastStack } from './components/Toast';
 import {
   archiveOverdueDisabledStores,
@@ -57,6 +59,7 @@ const NAV_ITEMS: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[]
   { id: 'payments', label: 'Payments', icon: Banknote },
   { id: 'direct-sales', label: 'Direct Sales', icon: ShoppingBag },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
+  { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
 export default function App() {
@@ -67,6 +70,22 @@ export default function App() {
   const [verifyingAdmin, setVerifyingAdmin] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return window.localStorage.getItem('gypcraft-admin-theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      window.localStorage.setItem('gypcraft-admin-theme', theme);
+    } catch {
+      // Theme still applies for the current session if storage is unavailable.
+    }
+  }, [theme]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [preselectedStoreId, setPreselectedStoreId] = useState<string | undefined>(undefined);
 
@@ -172,39 +191,30 @@ export default function App() {
     };
   }, [adminMember, showToast]);
 
-  // Free-tier archive check: run on startup and hourly while the Admin App is open.
+  // Move disabled stores into Archive as soon as their status update reaches the live listener.
   useEffect(() => {
     if (!adminMember || stores.length === 0) return;
 
-    const runArchiveCheck = () => {
-      const cutoff = Date.now() - 10 * 24 * 60 * 60 * 1000;
-      const candidates = stores.filter(
-        (store) =>
-          store.accountStatus === 'disabled' &&
-          store.disabledAt instanceof Date &&
-          store.disabledAt.getTime() <= cutoff &&
-          !archiveInFlightRef.current.has(store.storeId)
-      );
-      if (candidates.length === 0) return;
+    const candidates = stores.filter(
+      (store) =>
+        store.accountStatus === 'disabled' &&
+        !archiveInFlightRef.current.has(store.storeId)
+    );
+    if (candidates.length === 0) return;
 
-      candidates.forEach((store) => archiveInFlightRef.current.add(store.storeId));
-      void archiveOverdueDisabledStores(candidates)
-        .then((ids) => {
-          if (ids.length > 0) {
-            showToast('info', `${ids.length} disabled store(s) archived after 10 days.`);
-          }
-        })
-        .catch((err) => {
-          showToast('error', err instanceof Error ? err.message : 'Store archive failed. Original data was kept.');
-        })
-        .finally(() => {
-          candidates.forEach((store) => archiveInFlightRef.current.delete(store.storeId));
-        });
-    };
-
-    runArchiveCheck();
-    const interval = window.setInterval(runArchiveCheck, 60 * 60 * 1000);
-    return () => window.clearInterval(interval);
+    candidates.forEach((store) => archiveInFlightRef.current.add(store.storeId));
+    void archiveOverdueDisabledStores(candidates)
+      .then((ids) => {
+        if (ids.length > 0) {
+          showToast('info', `${ids.length} disabled store(s) moved to Archive.`);
+        }
+      })
+      .catch((err) => {
+        showToast('error', err instanceof Error ? err.message : 'Store archive failed. Original data was kept.');
+      })
+      .finally(() => {
+        candidates.forEach((store) => archiveInFlightRef.current.delete(store.storeId));
+      });
   }, [adminMember, stores, showToast]);
 
   const loadDirectSales = useCallback(async () => {
@@ -552,6 +562,15 @@ export default function App() {
                 onLoadMore={() => void loadMoreDirectSales()}
                 onRulesMissing={() => setDirectRulesMissing(true)}
                 onToast={showToast}
+              />
+            )}
+
+            {activeTab === 'settings' && (
+              <SettingsView
+                theme={theme}
+                onThemeChange={setTheme}
+                email={user.email || adminMember.email || 'Administrator'}
+                role={adminMember.role}
               />
             )}
 
