@@ -141,10 +141,9 @@ function validateStoreIds(value: unknown): string[] {
   if (new Set(ids).size !== ids.length) throw new Error("Duplicate Store IDs are not allowed.");
   return ids;
 }
-
-    return await firestore(token, path);
+async function getDocument(token: string, path: string): Promise<any | null> {
   try {
-    return await firestore(token, `${databaseRootFromPath(path)}`);
+    return await firestore(token, path);
   } catch (error) {
     if (error instanceof Error && error.message.includes("(404)")) return null;
     throw error;
