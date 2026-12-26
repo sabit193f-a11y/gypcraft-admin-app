@@ -159,6 +159,11 @@ export function StoresView({
       `Permanently delete "${store.storeName}" and all of its archived store records? This cannot be undone.`
     );
     if (!confirmed) return;
+    const typedName = window.prompt(`Type "${store.storeName}" to confirm permanent deletion:`);
+    if (typedName?.trim() !== store.storeName) {
+      if (typedName !== null) onToast('info', 'Store name did not match. Nothing was deleted.');
+      return;
+    }
 
     setDeletingStoreId(store.storeId);
     try {
