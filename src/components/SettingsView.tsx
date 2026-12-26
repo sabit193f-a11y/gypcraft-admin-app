@@ -95,7 +95,7 @@ export function SettingsView({ theme, onThemeChange, email, role, uid, stores, a
         <p className="text-xs text-[#8A8174]">Forgot PIN? Sign out and sign in again. App Lock is a device-level convenience lock, not a replacement for server-side admin verification.</p>
       </section>
 
-      <StoreResetSelection stores={stores} archivedStores={archivedStores} />
+      <StoreResetSelection stores={stores} archivedStores={archivedStores} uid={uid} />
 
       <section className="max-w-2xl rounded-2xl border border-[#E5DDD0] bg-white p-5 sm:p-6 space-y-3">
         <div className="flex items-center gap-2">
