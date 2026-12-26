@@ -28,6 +28,7 @@ import {
   archiveOverdueDisabledStores,
   fetchAggregatedLedger,
   fetchDirectSales,
+  subscribeArchivedStores,
   subscribeCatalog,
   subscribeStores,
   verifyAdminAccess,
@@ -71,6 +72,7 @@ export default function App() {
 
   // Live Firestore state
   const [stores, setStores] = useState<StoreAccount[]>([]);
+  const [archivedStores, setArchivedStores] = useState<StoreAccount[]>([]);
   const [products, setProducts] = useState<CatalogProduct[]>([]);
   const [transactions, setTransactions] = useState<StoreTransaction[]>([]);
   const [payments, setPayments] = useState<StorePayment[]>([]);
@@ -136,6 +138,7 @@ export default function App() {
   useEffect(() => {
     if (!adminMember) {
       setStores([]);
+      setArchivedStores([]);
       setProducts([]);
       setTransactions([]);
       setPayments([]);
@@ -153,6 +156,10 @@ export default function App() {
       (rows) => setStores(rows),
       (err) => showToast('error', err.message)
     );
+    const unsubArchivedStores = subscribeArchivedStores(
+      (rows) => setArchivedStores(rows),
+      (err) => showToast('error', err.message)
+    );
     const unsubCatalog = subscribeCatalog(
       (rows) => setProducts(rows),
       (err) => showToast('error', err.message)
@@ -160,6 +167,7 @@ export default function App() {
 
     return () => {
       unsubStores();
+      unsubArchivedStores();
       unsubCatalog();
     };
   }, [adminMember, showToast]);
@@ -471,6 +479,7 @@ export default function App() {
             {activeTab === 'overview' && (
               <OverviewView
                 stores={stores}
+          archivedStores={archivedStores}
                 products={products}
                 transactions={transactions}
                 payments={payments}
