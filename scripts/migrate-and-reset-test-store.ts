@@ -13,7 +13,9 @@
  *   4. In --apply mode, a full JSON backup of every affected document is written to disk BEFORE
  *      any mutation executes.
  *   5. Respects `allow delete: if false` on /stores/{storeId}/inventory/{productId}:
- *      the 11 canonical inventory docs are reset to 0 instead of deleted.
+ *      the 11 canonical inventory docs and any existing legacy alias inventory docs
+ *      (keys of LEGACY_PRODUCT_ID_ALIASES) are reset to 0 instead of deleted;
+ *      missing legacy inventory docs are never created.
  *   6. Legacy typo catalog docs (flowre-vase-type-1, flowre-vase-type-2) are marked active: false
  *      (never deleted) so historical records remain traceable.
  *   7. NEVER touches other stores, /admins, /revokedUsers, Auth users, product images, or /directSales.
@@ -238,7 +240,78 @@ function writeBackupFile(backupDir: string, payload: unknown): string {
   return outPath;
 }
 
-function printPlan(config: FirebaseAppletConfig, storeId: string, keepPayments: boolean): void {
+export function getExistingLegacyInventoryIds(
+  existingInventoryIds: Iterable<string>
+): string[] {
+  const existingSet = new Set(existingInventoryIds);
+  return Object.keys(LEGACY_PRODUCT_ID_ALIASES).filter((legacyId) =>
+    existingSet.has(legacyId)
+  );
+}
+
+export function buildInventoryResetWrites(
+  baseDocName: string,
+  storeId: string,
+  existingInventoryIds: Iterable<string>
+): Record<string, unknown>[] {
+  const writes: Record<string, unknown>[] = [];
+
+  // Reset 11 canonical inventory docs (strict Store Owner App hasOnly schema)
+  for (const p of INITIAL_GYPCRAFT_CATALOG) {
+    writes.push({
+      update: {
+        name: `${baseDocName}/stores/${storeId}/inventory/${p.id}`,
+        fields: {
+          productId: { stringValue: p.id },
+          storeId: { stringValue: storeId },
+          currentStock: { integerValue: '0' },
+          totalSupplied: { integerValue: '0' },
+          totalSold: { integerValue: '0' },
+          totalDamaged: { integerValue: '0' },
+        },
+      },
+      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+    });
+  }
+
+  // Reset existing legacy alias inventory docs only (never create missing ones, never delete)
+  for (const legacyId of getExistingLegacyInventoryIds(existingInventoryIds)) {
+    writes.push({
+      update: {
+        name: `${baseDocName}/stores/${storeId}/inventory/${legacyId}`,
+        fields: {
+          productId: { stringValue: legacyId },
+          storeId: { stringValue: storeId },
+          currentStock: { integerValue: '0' },
+          totalSupplied: { integerValue: '0' },
+          totalSold: { integerValue: '0' },
+          totalDamaged: { integerValue: '0' },
+        },
+      },
+      updateMask: {
+        fieldPaths: [
+          'productId',
+          'storeId',
+          'currentStock',
+          'totalSupplied',
+          'totalSold',
+          'totalDamaged',
+        ],
+      },
+      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      currentDocument: { exists: true },
+    });
+  }
+
+  return writes;
+}
+
+export function printPlan(
+  config: FirebaseAppletConfig,
+  storeId: string,
+  keepPayments: boolean,
+  existingInventoryIds?: Iterable<string>
+): void {
   console.log('=== GypCraft Catalog Sync & Test Store Reset Plan ===');
   console.log(`Project ID  : ${config.projectId}`);
   console.log(`Database ID : ${config.firestoreDatabaseId}`);
@@ -257,6 +330,22 @@ function printPlan(config: FirebaseAppletConfig, storeId: string, keepPayments: 
   console.log(`3) Test store inventory docs to reset to 0 (allow delete: if false):`);
   for (const p of INITIAL_GYPCRAFT_CATALOG) {
     console.log(`   - stores/${storeId}/inventory/${p.id}`);
+  }
+  if (existingInventoryIds === undefined) {
+    console.log('   Legacy alias inventory docs (reset to 0 ONLY if already present in live Firestore; never created or deleted):');
+    for (const legacyId of Object.keys(LEGACY_PRODUCT_ID_ALIASES)) {
+      console.log(`   - stores/${storeId}/inventory/${legacyId} (if exists)`);
+    }
+  } else {
+    const existingLegacyIds = getExistingLegacyInventoryIds(existingInventoryIds);
+    if (existingLegacyIds.length === 0) {
+      console.log('   Legacy alias inventory docs to reset: none found in target store.');
+    } else {
+      console.log('   Existing legacy alias inventory docs to reset to 0 (never created or deleted):');
+      for (const legacyId of existingLegacyIds) {
+        console.log(`   - stores/${storeId}/inventory/${legacyId}`);
+      }
+    }
   }
   console.log('');
   console.log('4) Test store subcollection docs to back up and delete:');
@@ -287,9 +376,9 @@ function printPlan(config: FirebaseAppletConfig, storeId: string, keepPayments: 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const config = loadConfig();
-  printPlan(config, args.storeId, args.keepPayments);
 
   if (args.mode === 'dry-run') {
+    printPlan(config, args.storeId, args.keepPayments);
     console.log('DRY RUN complete. Zero network requests made and zero Firestore documents modified.');
     console.log('Next step (read-only live audit + JSON backup):');
     console.log('  FIRESTORE_ACCESS_TOKEN="<token>" npx tsx scripts/migrate-and-reset-test-store.ts --inspect');
@@ -342,6 +431,9 @@ async function main(): Promise<void> {
     payments: paymentDocs,
     restockOrders: orderDocs,
   });
+
+  const existingInventoryIds = inventoryDocs.map((d) => docIdFromName(d.name));
+  printPlan(config, args.storeId, args.keepPayments, existingInventoryIds);
 
   console.log(`Backup written: ${backupPath}`);
   console.log('');
@@ -426,23 +518,8 @@ async function main(): Promise<void> {
     });
   }
 
-  // 3) Reset 11 canonical inventory docs (strict Store Owner App hasOnly schema)
-  for (const p of INITIAL_GYPCRAFT_CATALOG) {
-    writes.push({
-      update: {
-        name: `${baseDocName}/stores/${args.storeId}/inventory/${p.id}`,
-        fields: {
-          productId: { stringValue: p.id },
-          storeId: { stringValue: args.storeId },
-          currentStock: { integerValue: '0' },
-          totalSupplied: { integerValue: '0' },
-          totalSold: { integerValue: '0' },
-          totalDamaged: { integerValue: '0' },
-        },
-      },
-      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-    });
-  }
+  // 3) Reset 11 canonical inventory docs + any existing legacy alias inventory docs
+  writes.push(...buildInventoryResetWrites(baseDocName, args.storeId, existingInventoryIds));
 
   // 4) Reset test store aggregate counters (preserve profile & auth fields via updateMask)
   const storeResetFields: Record<string, FirestoreValue> = {
@@ -484,7 +561,13 @@ async function main(): Promise<void> {
   console.log(`Rollback backup saved at: ${backupPath}`);
 }
 
-main().catch((err) => {
-  console.error(`ERROR: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
-});
+const isDirectRun =
+  typeof process.argv[1] === 'string' &&
+  path.resolve(process.argv[1]) === __filename;
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error(`ERROR: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  });
+}
