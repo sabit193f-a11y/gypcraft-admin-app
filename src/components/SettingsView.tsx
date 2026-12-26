@@ -12,7 +12,25 @@ interface SettingsViewProps {
   uid: string;
 }
 
-export function SettingsView({ theme, onThemeChange, email, role, uid }: SettingsViewProps) {\n  const [currentPin, setCurrentPin] = useState('');\n  const [newPin, setNewPin] = useState('');\n  const [confirmPin, setConfirmPin] = useState('');\n  const [pinMessage, setPinMessage] = useState('');\n  const [pinBusy, setPinBusy] = useState(false);\n\n  const handlePinChange = async () => {\n    setPinMessage('');\n    if (!/^\\d{6}$/.test(currentPin) || !/^\\d{6}$/.test(newPin) || !/^\\d{6}$/.test(confirmPin)) { setPinMessage('All PIN fields must contain 6 digits.'); return; }\n    if (newPin !== confirmPin) { setPinMessage('New PINs do not match.'); return; }\n    setPinBusy(true);\n    try {\n      if (!(await verifyAdminPin(uid, currentPin))) { setPinMessage('Current PIN is incorrect.'); return; }\n      await saveAdminPin(uid, newPin);\n      setCurrentPin(''); setNewPin(''); setConfirmPin(''); setPinMessage('Admin PIN updated successfully.');\n    } catch { setPinMessage('Could not update PIN. Please try again.'); }\n    finally { setPinBusy(false); }\n  };
+export function SettingsView({ theme, onThemeChange, email, role, uid }: SettingsViewProps) {
+  const [currentPin, setCurrentPin] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [pinMessage, setPinMessage] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
+
+  const handlePinChange = async () => {
+    setPinMessage('');
+    if (!/^\\d{6}$/.test(currentPin) || !/^\\d{6}$/.test(newPin) || !/^\\d{6}$/.test(confirmPin)) { setPinMessage('All PIN fields must contain 6 digits.'); return; }
+    if (newPin !== confirmPin) { setPinMessage('New PINs do not match.'); return; }
+    setPinBusy(true);
+    try {
+      if (!(await verifyAdminPin(uid, currentPin))) { setPinMessage('Current PIN is incorrect.'); return; }
+      await saveAdminPin(uid, newPin);
+      setCurrentPin(''); setNewPin(''); setConfirmPin(''); setPinMessage('Admin PIN updated successfully.');
+    } catch { setPinMessage('Could not update PIN. Please try again.'); }
+    finally { setPinBusy(false); }
+  };
   return (
     <div className="space-y-6">
       <div>
@@ -56,7 +74,24 @@ export function SettingsView({ theme, onThemeChange, email, role, uid }: Setting
         </div>
       </section>
 
-\n      <section className="max-w-2xl rounded-2xl border border-[#E5DDD0] bg-white p-5 sm:p-6 space-y-4">\n        <div className="flex items-center gap-2"><ShieldCheck className="w-5 h-5 text-[#1B4332]" /><h2 className="text-base font-semibold text-[#1A241E]">App Lock & Security</h2></div>\n        <p className="text-sm text-[#5A665F]">Your Admin App is protected by a 6-digit PIN on this device.</p>\n        <div className="grid gap-3 sm:grid-cols-3">\n          <input aria-label="Current PIN" inputMode="numeric" maxLength={6} type="password" value={currentPin} onChange={e=>setCurrentPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="Current PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />\n          <input aria-label="New PIN" inputMode="numeric" maxLength={6} type="password" value={newPin} onChange={e=>setNewPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="New 6-digit PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />\n          <input aria-label="Confirm new PIN" inputMode="numeric" maxLength={6} type="password" value={confirmPin} onChange={e=>setConfirmPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="Confirm new PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />\n        </div>\n        {pinMessage && <p role="status" className="text-sm text-[#5A665F]">{pinMessage}</p>}\n        <div className="flex flex-wrap gap-2">\n          <button type="button" disabled={pinBusy} onClick={()=>void handlePinChange()} className="rounded-xl bg-[#1B4332] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"><KeyRound className="inline w-4 h-4 mr-2"/>{pinBusy?'Updating…':'Change PIN'}</button>\n          <button type="button" onClick={()=>window.dispatchEvent(new Event('gypcraft-admin-lock'))} className="rounded-xl border border-[#E5DDD0] px-4 py-2.5 text-sm font-semibold text-[#1A241E]"><Lock className="inline w-4 h-4 mr-2"/>Lock App Now</button>\n        </div>\n        <p className="text-xs text-[#8A8174]">Forgot PIN? Sign out and sign in again. App Lock is a device-level convenience lock, not a replacement for server-side admin verification.</p>\n      </section>\n\n      <section className="max-w-2xl rounded-2xl border border-[#E5DDD0] bg-white p-5 sm:p-6 space-y-3">
+
+      <section className="max-w-2xl rounded-2xl border border-[#E5DDD0] bg-white p-5 sm:p-6 space-y-4">
+        <div className="flex items-center gap-2"><ShieldCheck className="w-5 h-5 text-[#1B4332]" /><h2 className="text-base font-semibold text-[#1A241E]">App Lock & Security</h2></div>
+        <p className="text-sm text-[#5A665F]">Your Admin App is protected by a 6-digit PIN on this device.</p>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <input aria-label="Current PIN" inputMode="numeric" maxLength={6} type="password" value={currentPin} onChange={e=>setCurrentPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="Current PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
+          <input aria-label="New PIN" inputMode="numeric" maxLength={6} type="password" value={newPin} onChange={e=>setNewPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="New 6-digit PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
+          <input aria-label="Confirm new PIN" inputMode="numeric" maxLength={6} type="password" value={confirmPin} onChange={e=>setConfirmPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="Confirm new PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
+        </div>
+        {pinMessage && <p role="status" className="text-sm text-[#5A665F]">{pinMessage}</p>}
+        <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={pinBusy} onClick={()=>void handlePinChange()} className="rounded-xl bg-[#1B4332] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"><KeyRound className="inline w-4 h-4 mr-2"/>{pinBusy?'Updating…':'Change PIN'}</button>
+          <button type="button" onClick={()=>window.dispatchEvent(new Event('gypcraft-admin-lock'))} className="rounded-xl border border-[#E5DDD0] px-4 py-2.5 text-sm font-semibold text-[#1A241E]"><Lock className="inline w-4 h-4 mr-2"/>Lock App Now</button>
+        </div>
+        <p className="text-xs text-[#8A8174]">Forgot PIN? Sign out and sign in again. App Lock is a device-level convenience lock, not a replacement for server-side admin verification.</p>
+      </section>
+
+      <section className="max-w-2xl rounded-2xl border border-[#E5DDD0] bg-white p-5 sm:p-6 space-y-3">
         <div className="flex items-center gap-2">
           <UserRound className="w-5 h-5 text-[#1B4332]" />
           <h2 className="text-base font-semibold text-[#1A241E]">Admin account</h2>
