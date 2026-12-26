@@ -694,26 +694,27 @@ export async function archiveOverdueDisabledStores(stores: StoreAccount[]): Prom
       }
     }
 
-    // Verify every copied subcollection by count and document ID before deleting originals.
+    // Verify every copied subcollection by document ID before deleting originals.
+    // A larger archive count is valid on retry after a partial source cleanup.
+    const verifiedCounts: Record<string, number> = {};
     for (const { name, snapshot } of sourceCollections) {
       const copied = await getDocs(collection(db, 'archivedStores', store.storeId, name));
       const copiedIds = new Set(copied.docs.map((item) => item.id));
       if (
-        copied.size !== snapshot.size ||
+        copied.size < snapshot.size ||
         snapshot.docs.some((item) => !copiedIds.has(item.id))
       ) {
         throw new Error(
           `Archive verification failed for ${store.storeName} / ${name}. Original data was kept.`
         );
       }
+      verifiedCounts[name] = copied.size;
     }
 
     await updateDoc(archiveRef, {
       archiveStatus: 'complete',
       archivedAt: serverTimestamp(),
-      archiveDocumentCounts: Object.fromEntries(
-        sourceCollections.map(({ name, snapshot }) => [name, snapshot.size])
-      ),
+      archiveDocumentCounts: verifiedCounts,
     });
 
     // Only delete source data after the full archive has been verified.
