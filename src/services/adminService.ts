@@ -121,11 +121,9 @@ function mapStoreDoc(id: string, data: Record<string, unknown>): StoreAccount {
     whatsappNumber: String(data.whatsappNumber ?? ''),
     pinHash: String(data.pinHash ?? ''),
     pinEnabled: Boolean(data.pinEnabled),
-    accountStatus:
-      data.accountStatus === 'disabled' || data.accountStatus === 'blacklisted'
-        ? data.accountStatus
-        : 'active',
+    accountStatus: data.accountStatus === 'disabled' ? 'disabled' : 'active',
     accountStatusReason: data.accountStatusReason ? String(data.accountStatusReason) : undefined,
+    disabledAt: toOptionalDate(data.disabledAt),
     fcmToken: data.fcmToken ? String(data.fcmToken) : undefined,
     createdAt: toOptionalDate(data.createdAt),
     updatedAt: toOptionalDate(data.updatedAt),
@@ -594,29 +592,16 @@ export async function setStoreAccountStatus(params: {
   status: StoreAccountStatus;
   reason?: string;
 }): Promise<void> {
-  const { adminUid, store, status } = params;
-  const revUid = store.ownerUid || store.storeId;
+  const { store, status } = params;
   const note = (params.reason ?? '').trim().slice(0, 200);
 
   try {
-    const batch = writeBatch(db);
-    const revRef = doc(db, 'revokedUsers', revUid);
-    if (status === 'active') {
-      batch.delete(revRef);
-    } else {
-      batch.set(revRef, {
-        uid: revUid,
-        reason: status === 'blacklisted' ? 'suspended' : 'disabled',
-        revokedBy: adminUid,
-        revokedAt: serverTimestamp(),
-      });
-    }
-    batch.update(doc(db, 'stores', store.storeId), {
+    await updateDoc(doc(db, 'stores', store.storeId), {
       accountStatus: status,
-      accountStatusReason: note || (status === 'active' ? '' : `Marked ${status} by admin`),
+      accountStatusReason: note || (status === 'active' ? '' : 'Disabled by admin'),
+      disabledAt: status === 'disabled' ? serverTimestamp() : null,
       updatedAt: serverTimestamp(),
     });
-    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `stores/${store.storeId}`);
   }
