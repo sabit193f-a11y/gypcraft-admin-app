@@ -13,7 +13,6 @@ interface AdminPinGateProps {
 
 export function AdminPinGate({ uid, onSignOut, children }: AdminPinGateProps) {
   const [ready, setReady] = useState(false);
-  const [setup, setSetup] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
   const [digits, setDigits] = useState('');
   const [confirmDigits, setConfirmDigits] = useState('');
@@ -25,10 +24,15 @@ export function AdminPinGate({ uid, onSignOut, children }: AdminPinGateProps) {
 
   useEffect(() => {
     const exists = Boolean(readAdminPin(uid));
-    setSetup(!exists);
     setStep(exists ? 'enter' : 'create');
     setReady(true);
   }, [uid]);
+
+  useEffect(() => {
+    const lock = () => { setUnlocked(false); setDigits(''); setError(''); setStep('enter'); };
+    window.addEventListener('gypcraft-admin-lock', lock);
+    return () => window.removeEventListener('gypcraft-admin-lock', lock);
+  }, []);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -56,7 +60,6 @@ export function AdminPinGate({ uid, onSignOut, children }: AdminPinGateProps) {
           setStep('create');
         } else {
           await saveAdminPin(uid, next);
-          setSetup(false);
           setUnlocked(true);
           setDigits('');
         }
@@ -64,7 +67,6 @@ export function AdminPinGate({ uid, onSignOut, children }: AdminPinGateProps) {
         const valid = await verifyAdminPin(uid, next);
         if (valid) {
           setAttempts(0);
-          setSetup(false);
           setUnlocked(true);
           setDigits('');
         } else {
