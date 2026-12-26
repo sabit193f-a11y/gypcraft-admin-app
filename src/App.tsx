@@ -172,32 +172,39 @@ export default function App() {
     };
   }, [adminMember, showToast]);
 
-  // Free-tier archive check: overdue disabled stores are archived when Admin App is open.
+  // Free-tier archive check: run on startup and hourly while the Admin App is open.
   useEffect(() => {
     if (!adminMember || stores.length === 0) return;
-    const cutoff = Date.now() - 10 * 24 * 60 * 60 * 1000;
-    const candidates = stores.filter(
-      (store) =>
-        store.accountStatus === 'disabled' &&
-        store.disabledAt instanceof Date &&
-        store.disabledAt.getTime() <= cutoff &&
-        !archiveInFlightRef.current.has(store.storeId)
-    );
-    if (candidates.length === 0) return;
 
-    candidates.forEach((store) => archiveInFlightRef.current.add(store.storeId));
-    void archiveOverdueDisabledStores(candidates)
-      .then((ids) => {
-        if (ids.length > 0) {
-          showToast('info', `${ids.length} disabled store(s) archived after 10 days.`);
-        }
-      })
-      .catch((err) => {
-        showToast('error', err instanceof Error ? err.message : 'Store archive failed. Original data was kept.');
-      })
-      .finally(() => {
-        candidates.forEach((store) => archiveInFlightRef.current.delete(store.storeId));
-      });
+    const runArchiveCheck = () => {
+      const cutoff = Date.now() - 10 * 24 * 60 * 60 * 1000;
+      const candidates = stores.filter(
+        (store) =>
+          store.accountStatus === 'disabled' &&
+          store.disabledAt instanceof Date &&
+          store.disabledAt.getTime() <= cutoff &&
+          !archiveInFlightRef.current.has(store.storeId)
+      );
+      if (candidates.length === 0) return;
+
+      candidates.forEach((store) => archiveInFlightRef.current.add(store.storeId));
+      void archiveOverdueDisabledStores(candidates)
+        .then((ids) => {
+          if (ids.length > 0) {
+            showToast('info', `${ids.length} disabled store(s) archived after 10 days.`);
+          }
+        })
+        .catch((err) => {
+          showToast('error', err instanceof Error ? err.message : 'Store archive failed. Original data was kept.');
+        })
+        .finally(() => {
+          candidates.forEach((store) => archiveInFlightRef.current.delete(store.storeId));
+        });
+    };
+
+    runArchiveCheck();
+    const interval = window.setInterval(runArchiveCheck, 60 * 60 * 1000);
+    return () => window.clearInterval(interval);
   }, [adminMember, stores, showToast]);
 
   const loadDirectSales = useCallback(async () => {
