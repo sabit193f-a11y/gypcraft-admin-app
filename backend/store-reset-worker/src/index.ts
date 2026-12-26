@@ -96,7 +96,7 @@ async function firestore(
   return response.json();
 }
 
-async function verifyAdmin(request: Request, env: Env, token: string): Promise<string> {
+async function verifyAdmin(request: Request, env: Env, token: string, requireRecentSignIn = true): Promise<string> {
   const authorization = request.headers.get("authorization") || "";
   const idToken = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
   if (!idToken) throw new Error("Sign in again to continue.");
@@ -106,7 +106,7 @@ async function verifyAdmin(request: Request, env: Env, token: string): Promise<s
   });
   const uid = String(verified.payload.user_id || verified.payload.sub || "");
   const authTime = Number(verified.payload.auth_time || 0);
-  if (!uid || !authTime || Math.floor(Date.now() / 1000) - authTime > 300) {
+  if (!uid || (requireRecentSignIn && (!authTime || Math.floor(Date.now() / 1000) - authTime > 300))) {
     throw new Error("Recent sign-in is required. Sign out and sign in again.");
   }
   const root = databaseRoot(env);
@@ -257,7 +257,7 @@ export default {
       const body = await request.json() as { storeIds?: unknown; confirmation?: string };
       const storeIds = validateStoreIds(body.storeIds);
       const accessToken = await serviceAccessToken(env);
-      const adminUid = await verifyAdmin(request, env, accessToken);
+      const adminUid = await verifyAdmin(request, env, accessToken, url.pathname === "/execute");
       const root = databaseRoot(env);
       const targets: StoreTarget[] = [];
       for (const storeId of storeIds) {
