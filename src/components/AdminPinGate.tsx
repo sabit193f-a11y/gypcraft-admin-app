@@ -23,6 +23,8 @@ export function AdminPinGate({ uid, onSignOut, children }: AdminPinGateProps) {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    setReady(false);
+    setUnlocked(false);
     const exists = Boolean(readAdminPin(uid));
     setStep(exists ? 'enter' : 'create');
     setReady(true);
