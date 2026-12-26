@@ -638,11 +638,11 @@ const STORE_ARCHIVE_SUBCOLLECTIONS = [
 ] as const;
 
 /**
- * Free-tier archive runner. It runs when the Admin App opens and has loaded stores.
+ * Immediately moves disabled stores into Archive.
  * Copies every known store subcollection, verifies document IDs/counts, then deletes
  * originals. Re-running is safe if a previous run stopped midway.
  */
-export async function archiveOverdueDisabledStores(stores: StoreAccount[]): Promise<string[]> {
+export async function archiveDisabledStores(stores: StoreAccount[]): Promise<string[]> {
   const eligible = stores.filter((store) => store.accountStatus === 'disabled');
   const archived: string[] = [];
 
@@ -652,9 +652,6 @@ export async function archiveOverdueDisabledStores(stores: StoreAccount[]): Prom
     if (!sourceSnap.exists()) continue;
     const sourceData = sourceSnap.data() as Record<string, unknown>;
     if (sourceData.accountStatus !== 'disabled') continue;
-
-    const disabledAt = toOptionalDate(sourceData.disabledAt);
-    if (!disabledAt) continue;
 
     const sourceCollections = await Promise.all(
       STORE_ARCHIVE_SUBCOLLECTIONS.map(async (name) => ({
