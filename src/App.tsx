@@ -579,6 +579,7 @@ export default function App() {
                 onThemeChange={setTheme}
                 email={user.email || adminMember.email || 'Administrator'}
                 role={adminMember.role}
+                uid={user.uid}
               />
             )}
 
