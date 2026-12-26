@@ -100,21 +100,14 @@ test('due adjustment clamps at zero and rejects zero delta', () => {
   assert.equal(calculateDueAdjustment(50, 0).ok, false);
 });
 
-test('store status resolution respects revokedUsers list immediately', () => {
+test('store status resolution uses the store account status only', () => {
   const baseStore = {
     storeId: 'u1',
     ownerUid: 'u1',
     accountStatus: 'active',
   } as StoreAccount;
-  assert.equal(resolveStoreStatus(baseStore, {}), 'active');
-  assert.equal(
-    resolveStoreStatus(baseStore, { u1: { uid: 'u1', reason: 'disabled', revokedBy: 'admin1' } }),
-    'disabled'
-  );
-  assert.equal(
-    resolveStoreStatus(baseStore, { u1: { uid: 'u1', reason: 'suspended', revokedBy: 'admin1' } }),
-    'blacklisted'
-  );
+  assert.equal(resolveStoreStatus(baseStore), 'active');
+  assert.equal(resolveStoreStatus({ ...baseStore, accountStatus: 'disabled' }), 'disabled');
 });
 
 test('product sales report and best/worst ranking separate store wholesale vs direct customer revenue', () => {

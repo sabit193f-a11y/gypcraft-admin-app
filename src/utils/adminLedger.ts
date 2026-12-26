@@ -123,18 +123,8 @@ export function sanitizeImageUrl(url: string): string {
   return '';
 }
 
-export function resolveStoreStatus(
-  store: StoreAccount,
-  revokedMap: Record<string, RevokedUser>
-): StoreAccountStatus {
-  const revoked = revokedMap[store.ownerUid] ?? revokedMap[store.storeId];
-  if (revoked) {
-    return revoked.reason === 'suspended' ? 'blacklisted' : 'disabled';
-  }
-  if (store.accountStatus === 'blacklisted' || store.accountStatus === 'disabled') {
-    return store.accountStatus;
-  }
-  return 'active';
+export function resolveStoreStatus(store: StoreAccount): StoreAccountStatus {
+  return store.accountStatus === 'disabled' ? 'disabled' : 'active';
 }
 
 export interface PaymentApplicationResult {

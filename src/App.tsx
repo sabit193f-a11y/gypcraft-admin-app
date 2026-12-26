@@ -25,10 +25,11 @@ import { StoresView } from './components/StoresView';
 import { SupplyView } from './components/SupplyView';
 import { ToastStack } from './components/Toast';
 import {
+  archiveOverdueDisabledStores,
   fetchAggregatedLedger,
   fetchDirectSales,
+  subscribeArchivedStores,
   subscribeCatalog,
-  subscribeRevokedUsers,
   subscribeStores,
   verifyAdminAccess,
   type DirectSaleCursor,
@@ -40,7 +41,6 @@ import type {
   CatalogProduct,
   DirectSale,
   RestockOrder,
-  RevokedUser,
   StoreAccount,
   StoreInventoryItem,
   StorePayment,
@@ -72,8 +72,8 @@ export default function App() {
 
   // Live Firestore state
   const [stores, setStores] = useState<StoreAccount[]>([]);
+  const [archivedStores, setArchivedStores] = useState<StoreAccount[]>([]);
   const [products, setProducts] = useState<CatalogProduct[]>([]);
-  const [revokedMap, setRevokedMap] = useState<Record<string, RevokedUser>>({});
   const [transactions, setTransactions] = useState<StoreTransaction[]>([]);
   const [payments, setPayments] = useState<StorePayment[]>([]);
   const [restockOrders, setRestockOrders] = useState<RestockOrder[]>([]);
@@ -85,6 +85,7 @@ export default function App() {
   const [directSalesLoadingMore, setDirectSalesLoadingMore] = useState(false);
   const [directSalesCursor, setDirectSalesCursor] = useState<DirectSaleCursor | null>(null);
   const directSalesLoadedForUidRef = useRef<string | null>(null);
+  const archiveInFlightRef = useRef<Set<string>>(new Set());
   const [ledgerLoading, setLedgerLoading] = useState(false);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -137,8 +138,8 @@ export default function App() {
   useEffect(() => {
     if (!adminMember) {
       setStores([]);
+      setArchivedStores([]);
       setProducts([]);
-      setRevokedMap({});
       setTransactions([]);
       setPayments([]);
       setRestockOrders([]);
@@ -155,18 +156,49 @@ export default function App() {
       (rows) => setStores(rows),
       (err) => showToast('error', err.message)
     );
+    const unsubArchivedStores = subscribeArchivedStores(
+      (rows) => setArchivedStores(rows),
+      (err) => showToast('error', err.message)
+    );
     const unsubCatalog = subscribeCatalog(
       (rows) => setProducts(rows),
       (err) => showToast('error', err.message)
     );
-    const unsubRevoked = subscribeRevokedUsers((map) => setRevokedMap(map));
 
     return () => {
       unsubStores();
+      unsubArchivedStores();
       unsubCatalog();
-      unsubRevoked();
     };
   }, [adminMember, showToast]);
+
+  // Free-tier archive check: overdue disabled stores are archived when Admin App is open.
+  useEffect(() => {
+    if (!adminMember || stores.length === 0) return;
+    const cutoff = Date.now() - 10 * 24 * 60 * 60 * 1000;
+    const candidates = stores.filter(
+      (store) =>
+        store.accountStatus === 'disabled' &&
+        store.disabledAt instanceof Date &&
+        store.disabledAt.getTime() <= cutoff &&
+        !archiveInFlightRef.current.has(store.storeId)
+    );
+    if (candidates.length === 0) return;
+
+    candidates.forEach((store) => archiveInFlightRef.current.add(store.storeId));
+    void archiveOverdueDisabledStores(candidates)
+      .then((ids) => {
+        if (ids.length > 0) {
+          showToast('info', `${ids.length} disabled store(s) archived after 10 days.`);
+        }
+      })
+      .catch((err) => {
+        showToast('error', err instanceof Error ? err.message : 'Store archive failed. Original data was kept.');
+      })
+      .finally(() => {
+        candidates.forEach((store) => archiveInFlightRef.current.delete(store.storeId));
+      });
+  }, [adminMember, stores, showToast]);
 
   const loadDirectSales = useCallback(async () => {
     if (!adminMember) return;
@@ -461,9 +493,9 @@ export default function App() {
               <StoresView
                 adminUid={user.uid}
                 stores={stores}
+                archivedStores={archivedStores}
                 products={products}
-                revokedMap={revokedMap}
-                onToast={showToast}
+                      onToast={showToast}
                 onRefreshLedger={() => void refreshLedger()}
                 onQuickSupply={(sid) => navigateTab('supply', sid)}
                 onQuickPayment={(sid) => navigateTab('payments', sid)}
