@@ -281,6 +281,14 @@ export default {
         return json({ ok: true, adminUid, stores: targets, documentCount: counter.count, protected: ["catalog", "directSales", "admins", "revokedUsers (existing entries)", "Admin Stock"] }, 200, env.ALLOWED_ORIGIN);
       }
       if (body.confirmation !== CONFIRMATION) throw new Error("Confirmation phrase does not match.");
+      // Complete a read-only preflight before writing any tombstone or deleting any record.
+      const preflight = { count: 0 };
+      for (const target of targets) for (const collectionId of target.roots) {
+        const docName = `projects/${env.FIREBASE_PROJECT_ID}/databases/${env.FIRESTORE_DATABASE_ID}/documents/${collectionId}/${target.storeId}`;
+        preflight.count += 1;
+        if (preflight.count > MAX_DOCUMENTS) throw new Error("Selected Stores exceed the safe reset document limit.");
+        await walkAndCount(accessToken, docName, preflight);
+      }
       const lockName = `projects/${env.FIREBASE_PROJECT_ID}/databases/${env.FIRESTORE_DATABASE_ID}/documents/_adminOperations/storeResetLock`;
       try {
         await firestore(accessToken, `${API}/projects/${env.FIREBASE_PROJECT_ID}/databases/${env.FIRESTORE_DATABASE_ID}/documents:commit`, {
