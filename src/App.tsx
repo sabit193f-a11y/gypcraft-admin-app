@@ -479,7 +479,6 @@ export default function App() {
             {activeTab === 'overview' && (
               <OverviewView
                 stores={stores}
-          archivedStores={archivedStores}
                 products={products}
                 transactions={transactions}
                 payments={payments}
@@ -494,6 +493,7 @@ export default function App() {
               <StoresView
                 adminUid={user.uid}
                 stores={stores}
+                archivedStores={archivedStores}
                 products={products}
                       onToast={showToast}
                 onRefreshLedger={() => void refreshLedger()}
