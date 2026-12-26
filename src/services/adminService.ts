@@ -648,8 +648,9 @@ export async function archiveDisabledStores(stores: StoreAccount[]): Promise<str
 
   for (const store of eligible) {
     const sourceRef = doc(db, 'stores', store.storeId);
-    const sourceSnap = await getDoc(sourceRef);
-    if (!sourceSnap.exists()) continue;
+    const revokedRef = doc(db, 'revokedUsers', store.storeId);
+    const [sourceSnap, revokedAtStart] = await Promise.all([getDoc(sourceRef), getDoc(revokedRef)]);
+    if (!sourceSnap.exists() || revokedAtStart.exists()) continue;
     const sourceData = sourceSnap.data() as Record<string, unknown>;
     if (sourceData.accountStatus !== 'disabled') continue;
 
@@ -703,19 +704,42 @@ export async function archiveDisabledStores(stores: StoreAccount[]): Promise<str
       verifiedCounts[name] = copied.size;
     }
 
-    // Re-check status immediately before completing the move. If an admin re-enabled
-    // the store while copying, keep the original data and do not publish a stale archive.
-    const latestSource = await getDoc(sourceRef);
-    if (!latestSource.exists() || latestSource.data().accountStatus !== 'disabled') {
-      await updateDoc(archiveRef, { archiveStatus: 'cancelled' });
+    // Atomically check revocation + source status before publishing the archive.
+    // A concurrent Store reset writes the revocation tombstone first; this transaction
+    // then aborts the archive publication instead of recreating deleted Store data.
+    const canPublishArchive = await runTransaction(db, async (tx) => {
+      const [latestSource, latestRevocation] = await Promise.all([
+        tx.get(sourceRef),
+        tx.get(revokedRef),
+      ]);
+      if (
+        !latestSource.exists() ||
+        latestSource.data().accountStatus !== 'disabled' ||
+        latestRevocation.exists()
+      ) {
+        return false;
+      }
+      tx.update(archiveRef, {
+        archiveStatus: 'complete',
+        archivedAt: serverTimestamp(),
+        archiveDocumentCounts: verifiedCounts,
+      });
+      return true;
+    });
+
+    if (!canPublishArchive) {
+      // Remove the partial archive copy; original Store data is not deleted here.
+      for (const name of STORE_ARCHIVE_SUBCOLLECTIONS) {
+        const copied = await getDocs(collection(db, 'archivedStores', store.storeId, name));
+        for (let offset = 0; offset < copied.docs.length; offset += 400) {
+          const batch = writeBatch(db);
+          copied.docs.slice(offset, offset + 400).forEach((item) => batch.delete(item.ref));
+          await batch.commit();
+        }
+      }
+      await deleteDoc(archiveRef).catch(() => undefined);
       continue;
     }
-
-    await updateDoc(archiveRef, {
-      archiveStatus: 'complete',
-      archivedAt: serverTimestamp(),
-      archiveDocumentCounts: verifiedCounts,
-    });
 
     // Only delete source data after the full archive has been verified. The Store Owner
     // App will then load the archived disabled account from /archivedStores/{storeId}.
