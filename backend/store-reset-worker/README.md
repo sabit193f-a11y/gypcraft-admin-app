@@ -1,6 +1,6 @@
 # GypCraft Store Reset Worker
 
-This is a separate Cloudflare Worker backend. It is intentionally not wired to the Admin App yet and must not be deployed until the origin and service-account secrets are configured and the preview flow is tested against a disposable test Store.
+This is a separate Cloudflare Worker backend. The Admin App now contains the preview and confirmation UI, but the action stays unavailable until the Worker is deployed and its URL is configured. Do not deploy until the origin and service-account secrets are configured and the preview flow is tested against a disposable test Store.
 
 ## Endpoints
 
@@ -26,7 +26,7 @@ The Google service account must have only the Firestore permissions needed for r
 2. Create the Cloudflare Worker and add the two secrets above.
 3. Run the preview endpoint with a disposable test Store and inspect the returned Store IDs and document count.
 4. Test execute only on a disposable test Store after the preview has been reviewed.
-5. Only then connect the Admin App confirmation UI.
+5. Add the deployed Worker base URL to the Admin App build environment as `VITE_STORE_RESET_API_URL` (no trailing slash), then rebuild/redeploy the Admin App. The Settings screen already contains the confirmation UI.
 
 ## Safety notes
 
