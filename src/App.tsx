@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { AdminAuthScreen } from './components/AdminAuthScreen';
+import { AdminPinGate } from './components/AdminPinGate';
 import { BrandLogo } from './components/BrandLogo';
 import { DirectSalesView } from './components/DirectSalesView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -365,6 +366,7 @@ export default function App() {
 
   return (
     <ErrorBoundary>
+      <AdminPinGate uid={user.uid} onSignOut={() => void handleLogout()}>
       <div className="min-h-dvh bg-[#FAF7F2] text-[#1A241E] flex">
         <ToastStack toasts={toasts} onDismiss={dismissToast} />
 
@@ -593,6 +595,7 @@ export default function App() {
           </main>
         </div>
       </div>
+      </AdminPinGate>
     </ErrorBoundary>
   );
 }
