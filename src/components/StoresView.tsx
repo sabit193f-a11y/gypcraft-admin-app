@@ -33,6 +33,7 @@ import {
 interface StoresViewProps {
   adminUid: string;
   stores: StoreAccount[];
+  archivedStores: StoreAccount[];
   products: CatalogProduct[];
   onToast: (kind: 'success' | 'error' | 'info', text: string) => void;
   onRefreshLedger: () => void;
@@ -53,6 +54,7 @@ const STATUS_TEXT_COLOR: Record<StoreAccountStatus, string> = {
 export function StoresView({
   adminUid,
   stores,
+  archivedStores,
   products,
   onToast,
   onRefreshLedger,
@@ -60,7 +62,7 @@ export function StoresView({
   onQuickPayment,
 }: StoresViewProps) {
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | StoreAccountStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | StoreAccountStatus | 'archived'>('active');
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null);
   const [subData, setSubData] = useState<StoreSubData | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -74,8 +76,8 @@ export function StoresView({
   const [statusReason, setStatusReason] = useState('');
 
   const selectedStore = useMemo(
-    () => stores.find((s) => s.storeId === selectedStoreId) ?? null,
-    [stores, selectedStoreId]
+    () => [...stores, ...archivedStores].find((s) => s.storeId === selectedStoreId) ?? null,
+    [stores, archivedStores, selectedStoreId]
   );
 
   const productNameMap = useMemo(
@@ -90,9 +92,10 @@ export function StoresView({
 
   const filteredStores = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return stores.filter((st) => {
+    return [...stores, ...archivedStores].filter((st) => {
       const status = resolveStoreStatus(st);
-      if (statusFilter !== 'all' && status !== statusFilter) return false;
+      if (statusFilter === 'archived' && !st.isArchived) return false;
+      if (statusFilter !== 'all' && statusFilter !== 'archived' && (st.isArchived || status !== statusFilter)) return false;
       if (!q) return true;
       return (
         st.storeName.toLowerCase().includes(q) ||
@@ -101,7 +104,7 @@ export function StoresView({
         st.phone.toLowerCase().includes(q)
       );
     });
-  }, [stores, search, statusFilter]);
+  }, [stores, archivedStores, search, statusFilter]);
 
   useEffect(() => {
     if (!selectedStore) {
@@ -126,6 +129,7 @@ export function StoresView({
   }, [selectedStore?.storeId]);
 
   const handleStatusChange = async (store: StoreAccount, status: StoreAccountStatus) => {
+    if (store.isArchived) return;
     setBusyAction(true);
     try {
       await setStoreAccountStatus({
@@ -209,10 +213,10 @@ export function StoresView({
             </h1>
             <p className="text-sm text-[#5A665F]">
               {selectedStore.ownerName} · {selectedStore.phone} · {selectedStore.email} ·{' '}
-              <span className={`font-semibold ${STATUS_TEXT_COLOR[status]}`}>{STATUS_LABEL[status]}</span>
+              <span className={`font-semibold ${STATUS_TEXT_COLOR[status]}`}>{selectedStore.isArchived ? 'Archived' : STATUS_LABEL[status]}</span>
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          {!selectedStore.isArchived && <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => onQuickSupply(selectedStore.storeId)}
@@ -227,8 +231,10 @@ export function StoresView({
             >
               Record Payment
             </button>
-          </div>
+          </div>}
         </div>
+
+        {selectedStore.isArchived && <p className="rounded-xl border border-[#D8CEBE] bg-[#F2ECE1] px-4 py-3 text-sm text-[#5A665F]">Archived store history — read-only.</p>}
 
         {/* Metrics */}
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
@@ -268,7 +274,7 @@ export function StoresView({
         {/* Account Controls & Info */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="bg-white border border-[#E5DDD0] rounded-2xl p-5 space-y-4">
-            <h2 className="font-display text-lg font-semibold text-[#1A241E]">Account Controls</h2>
+            <h2 className="font-display text-lg font-semibold text-[#1A241E]">{selectedStore.isArchived ? 'Archived Store Details' : 'Account Controls'}</h2>
             <p className="text-xs text-[#5A665F]">
               Address: {selectedStore.address || '—'} · Joined {formatDateTime(selectedStore.createdAt)}
             </p>
@@ -279,7 +285,7 @@ export function StoresView({
               </label>
               <select
                 id="store-terms"
-                disabled={busyAction}
+                disabled={busyAction || Boolean(selectedStore.isArchived)}
                 value={selectedStore.paymentArrangement}
                 onChange={(e) =>
                   void handleArrangementChange(selectedStore, e.target.value as PaymentArrangement)
@@ -292,7 +298,7 @@ export function StoresView({
               </select>
             </div>
 
-            <div className="space-y-1.5">
+            {!selectedStore.isArchived && <div className="space-y-1.5">
               <label htmlFor="status-reason" className="block text-xs font-medium text-[#5A665F]">
                 Optional reason note (stored with status change)
               </label>
@@ -304,9 +310,9 @@ export function StoresView({
                 placeholder="e.g. Pending overdue payment follow-up"
                 className="w-full min-h-[40px] rounded-xl border border-[#D8CEBE] bg-[#FAF7F2] px-3 text-sm text-[#1A241E]"
               />
-            </div>
+            </div>}
 
-            <div className="flex flex-wrap gap-2 pt-1">
+            {!selectedStore.isArchived && <div className="flex flex-wrap gap-2 pt-1">
               <button
                 type="button"
                 disabled={busyAction || status === 'active'}
@@ -326,10 +332,10 @@ export function StoresView({
                 Disable
               </button>
      </button>
-            </div>
+            </div>}
           </div>
 
-          <form onSubmit={handleSendNotification} className="bg-white border border-[#E5DDD0] rounded-2xl p-5 space-y-3">
+          {!selectedStore.isArchived && <form onSubmit={handleSendNotification} className="bg-white border border-[#E5DDD0] rounded-2xl p-5 space-y-3">
             <h2 className="font-display text-lg font-semibold text-[#1A241E]">Send Store Notification</h2>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <select
@@ -599,7 +605,7 @@ export function StoresView({
           </h1>
         </div>
         <p className="text-sm text-[#5A665F] tabular-nums">
-          {filteredStores.length} of {stores.length} stores
+          {filteredStores.length} matching stores · {stores.length} active/disabled · {archivedStores.length} archived
         </p>
       </div>
 
@@ -617,7 +623,7 @@ export function StoresView({
           />
         </div>
         <div className="inline-flex items-center p-1 bg-[#F2ECE1] rounded-xl self-start">
-          {(['all', 'active', 'disabled'] as const).map((st) => (
+          {(['all', 'active', 'disabled', 'archived'] as const).map((st) => (
             <button
               key={st}
               type="button"
@@ -626,7 +632,7 @@ export function StoresView({
                 statusFilter === st ? 'bg-white text-[#1B4332] shadow-xs' : 'text-[#5A665F] hover:text-[#1A241E]'
               }`}
             >
-              {st}
+              {st === 'all' ? 'All' : st === 'archived' ? 'Archived' : st}
             </button>
           ))}
         </div>
@@ -683,7 +689,7 @@ export function StoresView({
                         {formatBDT(st.outstandingDue)}
                       </td>
                       <td className={`py-3.5 px-3 text-xs font-semibold ${STATUS_TEXT_COLOR[status]}`}>
-                        {STATUS_LABEL[status]}
+                        {st.isArchived ? 'Archived' : STATUS_LABEL[status]}
                       </td>
                       <td className="py-3.5 px-5 text-right">
                         <button
