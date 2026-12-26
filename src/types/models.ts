@@ -151,7 +151,8 @@ export type AdminTab =
   | 'supply'
   | 'payments'
   | 'direct-sales'
-  | 'reports';
+  | 'reports'
+  | 'settings';
 
 export interface ToastMessage {
   id: string;
