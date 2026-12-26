@@ -202,19 +202,32 @@ export default function App() {
     );
     if (candidates.length === 0) return;
 
-    candidates.forEach((store) => archiveInFlightRef.current.add(store.storeId));
-    void archiveOverdueDisabledStores(candidates)
-      .then((ids) => {
-        if (ids.length > 0) {
-          showToast('info', `${ids.length} disabled store(s) moved to Archive.`);
-        }
-      })
-      .catch((err) => {
-        showToast('error', err instanceof Error ? err.message : 'Store archive failed. Original data was kept.');
-      })
-      .finally(() => {
-        candidates.forEach((store) => archiveInFlightRef.current.delete(store.storeId));
-      });
+    const runArchiveCheck = () => {
+      const candidates = stores.filter(
+        (store) =>
+          store.accountStatus === 'disabled' &&
+          !archiveInFlightRef.current.has(store.storeId)
+      );
+      if (candidates.length === 0) return;
+
+      candidates.forEach((store) => archiveInFlightRef.current.add(store.storeId));
+      void archiveOverdueDisabledStores(candidates)
+        .then((ids) => {
+          if (ids.length > 0) {
+            showToast('info', `${ids.length} disabled store(s) moved to Archive.`);
+          }
+        })
+        .catch((err) => {
+          showToast('error', err instanceof Error ? err.message : 'Store archive failed. Original data was kept.');
+        })
+        .finally(() => {
+          candidates.forEach((store) => archiveInFlightRef.current.delete(store.storeId));
+        });
+    };
+
+    runArchiveCheck();
+    const retryInterval = window.setInterval(runArchiveCheck, 60 * 60 * 1000);
+    return () => window.clearInterval(retryInterval);
   }, [adminMember, stores, showToast]);
 
   const loadDirectSales = useCallback(async () => {
