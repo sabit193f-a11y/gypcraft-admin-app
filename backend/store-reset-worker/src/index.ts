@@ -158,7 +158,7 @@ function databaseRootFromPath(documentName: string): string {
 }
 
 function commitUrlFromDocumentName(documentName: string): string {
-  return commitUrlFromDocumentName(documentName);
+  return `${databaseRootFromPath(documentName)}:commit`;
 }
 
 async function listCollectionIds(token: string, documentName: string): Promise<string[]> {
@@ -203,7 +203,7 @@ async function deleteDocumentTree(token: string, documentName: string, counter: 
     for (const child of children) await deleteDocumentTree(token, child.name, counter);
     for (let i = 0; i < children.length; i += 400) {
       const writes = children.slice(i, i + 400).map((child: any) => ({ delete: child.name }));
-      await firestore(token, `${databaseRootFromPath(documentName)}:commit`, {
+      await firestore(token, commitUrlFromDocumentName(documentName), {
         method: "POST",
         body: JSON.stringify({ writes }),
       });
