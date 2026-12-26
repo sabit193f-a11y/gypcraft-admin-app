@@ -286,12 +286,14 @@ export function subscribeStores(
 
 export function subscribeArchivedStores(
   onData: (stores: StoreAccount[]) => void,
-  onError: (err: Error) => void
+  onError: (err: Error) => void,
+  onRulesMissing?: (missing: boolean) => void
 ): Unsubscribe {
   const q = query(collection(db, 'archivedStores'), limit(250));
   return onSnapshot(
     q,
     (snap) => {
+      onRulesMissing?.(false);
       const rows = snap.docs
         .filter((d) => d.data().archiveStatus === 'complete')
         .map((d) => ({ ...mapStoreDoc(d.id, d.data() as Record<string, unknown>), isArchived: true }))
@@ -299,6 +301,11 @@ export function subscribeArchivedStores(
       onData(rows);
     },
     (error) => {
+      if (isPermissionDeniedError(error)) {
+        onData([]);
+        onRulesMissing?.(true);
+        return;
+      }
       console.error('Archived stores listener failed:', error);
       onError(new Error('Could not load archived store accounts.'));
     }
