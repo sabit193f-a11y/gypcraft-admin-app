@@ -158,7 +158,7 @@ function databaseRootFromPath(documentName: string): string {
 }
 
 function commitUrlFromDocumentName(documentName: string): string {
-  return ${commitUrlFromDocumentName(documentName)};
+  return commitUrlFromDocumentName(documentName);
 }
 
 async function listCollectionIds(token: string, documentName: string): Promise<string[]> {
@@ -212,12 +212,6 @@ async function deleteDocumentTree(token: string, documentName: string, counter: 
   }
 }
 
-async function commitWrites(token: string, writes: any[]): Promise<void> {
-  const root = API;
-  await firestore(token, `${root}/${writes[0].delete.split("/documents/")[0]}/databases/${writes[0].delete.split("/databases/")[1].split("/documents/")[0]}/documents:commit`, {
-    method: "POST", body: JSON.stringify({ writes }),
-  });
-}
 
 async function writeRevocation(token: string, env: Env, storeId: string, adminUid: string): Promise<void> {
   const name = `projects/${env.FIREBASE_PROJECT_ID}/databases/${env.FIRESTORE_DATABASE_ID}/documents/revokedUsers/${storeId}`;
