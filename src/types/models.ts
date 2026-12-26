@@ -43,6 +43,7 @@ export interface StoreAccount {
   accountStatus?: StoreAccountStatus;
   accountStatusReason?: string;
   disabledAt?: Date | null;
+  isArchived?: boolean;
   fcmToken?: string;
   createdAt?: Date | null;
   updatedAt?: Date | null;
