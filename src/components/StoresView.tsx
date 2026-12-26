@@ -6,10 +6,12 @@ import {
   Search,
   Send,
   ShieldOff,
+  Trash2,
 } from 'lucide-react';
 import { PAYMENT_ARRANGEMENT_LABELS } from '../constants/catalog';
 import {
   fetchStoreSubData,
+  permanentlyDeleteArchivedStore,
   sendStoreNotification,
   setStoreAccountStatus,
   updateStorePaymentArrangement,
@@ -67,6 +69,7 @@ export function StoresView({
   const [subData, setSubData] = useState<StoreSubData | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  const [deletingStoreId, setDeletingStoreId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<'activity' | 'inventory' | 'payments' | 'orders'>('activity');
 
   // Notification form state
@@ -147,6 +150,25 @@ export function StoresView({
       onToast('error', err instanceof Error ? err.message : 'Failed to update store status.');
     } finally {
       setBusyAction(false);
+    }
+  };
+
+  const handleDeleteArchivedStore = async (store: StoreAccount) => {
+    if (!store.isArchived || deletingStoreId) return;
+    const confirmed = window.confirm(
+      `Permanently delete "${store.storeName}" and all of its archived store records? This cannot be undone.`
+    );
+    if (!confirmed) return;
+
+    setDeletingStoreId(store.storeId);
+    try {
+      await permanentlyDeleteArchivedStore({ storeId: store.storeId, adminUid });
+      onToast('success', `${store.storeName} was permanently deleted.`);
+      if (selectedStoreId === store.storeId) setSelectedStoreId(null);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not permanently delete this store.');
+    } finally {
+      setDeletingStoreId(null);
     }
   };
 
@@ -598,7 +620,6 @@ export function StoresView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
-          <p className="text-sm text-[#5A665F]">New Store Owner sign-ups appear automatically</p>
           <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#1A241E] mt-0.5">
             Store Owners
           </h1>
@@ -631,7 +652,7 @@ export function StoresView({
                 statusFilter === st ? 'bg-white text-[#1B4332] shadow-xs' : 'text-[#5A665F] hover:text-[#1A241E]'
               }`}
             >
-              {st === 'all' ? 'All' : st === 'archived' ? 'Archived' : st}
+              {st === 'all' ? 'All' : st === 'archived' ? 'Archive / Disabled' : st}
             </button>
           ))}
         </div>
@@ -691,16 +712,30 @@ export function StoresView({
                         {st.isArchived ? 'Archived' : STATUS_LABEL[status]}
                       </td>
                       <td className="py-3.5 px-5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDetailTab('activity');
-                            setSelectedStoreId(st.storeId);
-                          }}
-                          className="text-xs font-semibold text-[#1B4332] hover:underline whitespace-nowrap"
-                        >
-                          Manage
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-3">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDetailTab('activity');
+                              setSelectedStoreId(st.storeId);
+                            }}
+                            className="text-xs font-semibold text-[#1B4332] hover:underline whitespace-nowrap"
+                          >
+                            Manage
+                          </button>
+                          {st.isArchived && (
+                            <button
+                              type="button"
+                              disabled={deletingStoreId === st.storeId}
+                              onClick={() => void handleDeleteArchivedStore(st)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 hover:text-red-900 disabled:opacity-50 whitespace-nowrap"
+                              aria-label={`Permanently delete ${st.storeName}`}
+                            >
+                              {deletingStoreId === st.storeId ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                              Delete
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
