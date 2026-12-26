@@ -293,6 +293,7 @@ export function subscribeArchivedStores(
     q,
     (snap) => {
       const rows = snap.docs
+        .filter((d) => d.data().archiveStatus === 'complete')
         .map((d) => ({ ...mapStoreDoc(d.id, d.data() as Record<string, unknown>), isArchived: true }))
         .sort((a, b) => (b.disabledAt?.getTime() ?? 0) - (a.disabledAt?.getTime() ?? 0));
       onData(rows);
