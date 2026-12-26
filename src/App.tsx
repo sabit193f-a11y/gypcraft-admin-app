@@ -580,6 +580,8 @@ export default function App() {
                 email={user.email || adminMember.email || 'Administrator'}
                 role={adminMember.role}
                 uid={user.uid}
+                stores={stores}
+                archivedStores={archivedStores}
               />
             )}
 
