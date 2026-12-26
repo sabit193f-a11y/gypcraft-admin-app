@@ -147,13 +147,13 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isValidId(storeId) && isStoreOwner(storeId);
       allow update: if isValidId(storeId) && isAdmin();
-      allow delete: if false;
+      allow delete: if isValidId(storeId) && isAdmin();
 
       match /inventory/{productId} {
         allow get: if isValidId(storeId) && isValidId(productId) && (isStoreOwner(storeId) || isAdmin());
         allow list: if (isStoreOwner(storeId) || isAdmin()) && resource.data.storeId == storeId;
         allow create, update: if isValidId(storeId) && isValidId(productId) && isAdmin();
-        allow delete: if false;
+        allow delete: if isValidId(storeId) && isValidId(productId) && isAdmin();
       }
 
       match /transactions/{transactionId} {
@@ -180,5 +180,16 @@ service cloud.firestore {
         allow create, update, delete: if isValidId(storeId) && isValidId(notificationId) && isAdmin();
       }
     }
+    // Archived store snapshots and their copied ledgers are admin-managed.
+    match /archivedStores/{storeId} {
+      allow get: if isValidId(storeId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(storeId) && isAdmin();
+
+      match /{subcollection}/{documentId} {
+        allow read, write: if isValidId(storeId) && isValidId(documentId) && isAdmin();
+      }
+    }
+
   }
 }
