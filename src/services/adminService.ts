@@ -607,6 +607,111 @@ export async function setStoreAccountStatus(params: {
   }
 }
 
+const STORE_ARCHIVE_SUBCOLLECTIONS = [
+  'inventory',
+  'transactions',
+  'payments',
+  'restockOrders',
+  'notifications',
+] as const;
+
+/**
+ * Free-tier archive runner. It runs when the Admin App opens and has loaded stores.
+ * Copies every known store subcollection, verifies document IDs/counts, then deletes
+ * originals. Re-running is safe if a previous run stopped midway.
+ */
+export async function archiveOverdueDisabledStores(stores: StoreAccount[]): Promise<string[]> {
+  const cutoff = Date.now() - 10 * 24 * 60 * 60 * 1000;
+  const eligible = stores.filter(
+    (store) =>
+      store.accountStatus === 'disabled' &&
+      store.disabledAt instanceof Date &&
+      store.disabledAt.getTime() <= cutoff
+  );
+  const archived: string[] = [];
+
+  for (const store of eligible) {
+    const sourceRef = doc(db, 'stores', store.storeId);
+    const sourceSnap = await getDoc(sourceRef);
+    if (!sourceSnap.exists()) continue;
+    const sourceData = sourceSnap.data() as Record<string, unknown>;
+    if (sourceData.accountStatus !== 'disabled') continue;
+
+    const disabledAt = toOptionalDate(sourceData.disabledAt);
+    if (!disabledAt || disabledAt.getTime() > cutoff) continue;
+
+    const sourceCollections = await Promise.all(
+      STORE_ARCHIVE_SUBCOLLECTIONS.map(async (name) => ({
+        name,
+        snapshot: await getDocs(collection(db, 'stores', store.storeId, name)),
+      }))
+    );
+
+    const archiveRef = doc(db, 'archivedStores', store.storeId);
+    await setDoc(
+      archiveRef,
+      {
+        ...sourceData,
+        storeId: store.storeId,
+        originalStoreId: store.storeId,
+        archiveStatus: 'copying',
+        archivedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    for (const { name, snapshot } of sourceCollections) {
+      for (let offset = 0; offset < snapshot.docs.length; offset += 400) {
+        const batch = writeBatch(db);
+        snapshot.docs.slice(offset, offset + 400).forEach((sourceDoc) => {
+          batch.set(
+            doc(db, 'archivedStores', store.storeId, name, sourceDoc.id),
+            sourceDoc.data()
+          );
+        });
+        await batch.commit();
+      }
+    }
+
+    // Verify every copied subcollection by count and document ID before deleting originals.
+    for (const { name, snapshot } of sourceCollections) {
+      const copied = await getDocs(collection(db, 'archivedStores', store.storeId, name));
+      const copiedIds = new Set(copied.docs.map((item) => item.id));
+      if (
+        copied.size !== snapshot.size ||
+        snapshot.docs.some((item) => !copiedIds.has(item.id))
+      ) {
+        throw new Error(
+          `Archive verification failed for ${store.storeName} / ${name}. Original data was kept.`
+        );
+      }
+    }
+
+    await updateDoc(archiveRef, {
+      archiveStatus: 'complete',
+      archivedAt: serverTimestamp(),
+      archiveDocumentCounts: Object.fromEntries(
+        sourceCollections.map(({ name, snapshot }) => [name, snapshot.size])
+      ),
+    });
+
+    // Only delete source data after the full archive has been verified.
+    for (const { name, snapshot } of sourceCollections) {
+      for (let offset = 0; offset < snapshot.docs.length; offset += 400) {
+        const batch = writeBatch(db);
+        snapshot.docs.slice(offset, offset + 400).forEach((sourceDoc) => {
+          batch.delete(doc(db, 'stores', store.storeId, name, sourceDoc.id));
+        });
+        await batch.commit();
+      }
+    }
+    await deleteDoc(sourceRef);
+    archived.push(store.storeId);
+  }
+
+  return archived;
+}
+
 export async function updateStorePaymentArrangement(params: {
   adminUid: string;
   storeId: string;
