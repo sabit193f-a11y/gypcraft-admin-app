@@ -1,0 +1,8 @@
+name = "gypcraft-store-reset"
+main = "src/index.ts"
+compatibility_date = "2026-12-26"
+
+[vars]
+FIREBASE_PROJECT_ID = "upheld-glyph-lpz3c"
+FIRESTORE_DATABASE_ID = "ai-studio-gypcraftstoreown-bd425aeb-22d5-4437-8091-a384a542951b"
+ALLOWED_ORIGIN = "https://YOUR-ADMIN-APP-DOMAIN"
