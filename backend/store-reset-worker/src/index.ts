@@ -110,10 +110,15 @@ async function verifyAdmin(request: Request, env: Env, token: string): Promise<s
     throw new Error("Recent sign-in is required. Sign out and sign in again.");
   }
   const root = databaseRoot(env);
+  let adminDocument: any;
   try {
-    await firestore(token, `${root}/admins/${encodeURIComponent(uid)}`);
+    adminDocument = await firestore(token, `${root}/admins/${encodeURIComponent(uid)}`);
   } catch {
     throw new Error("This account is not an authorized Admin.");
+  }
+  const role = adminDocument.fields?.role?.stringValue;
+  if (role !== "admin" && role !== "super_admin") {
+    throw new Error("This account does not have an allowed Admin role.");
   }
   try {
     await firestore(token, `${root}/revokedUsers/${encodeURIComponent(uid)}`);
@@ -146,8 +151,14 @@ async function getDocument(token: string, path: string): Promise<any | null> {
   }
 }
 
-function databaseRootFromPath(url: string): string {
-  return url;
+function databaseRootFromPath(documentName: string): string {
+  const match = documentName.match(/^(projects\\/[^/]+\\/databases\\/[^/]+)\\/documents\\//);
+  if (!match) throw new Error("Invalid Firestore document resource name.");
+  return `${API}/${match[1]}/documents`;
+}
+
+function commitUrlFromDocumentName(documentName: string): string {
+  return ${commitUrlFromDocumentName(documentName)};
 }
 
 async function listCollectionIds(token: string, documentName: string): Promise<string[]> {
