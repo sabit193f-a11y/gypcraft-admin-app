@@ -156,7 +156,7 @@ export function StoresView({
   const handleDeleteArchivedStore = async (store: StoreAccount) => {
     if (!store.isArchived || deletingStoreId) return;
     const confirmed = window.confirm(
-      `Permanently delete "${store.storeName}" and all of its archived store records? This cannot be undone.`
+      `Permanently delete "${store.storeName}" and all archived store records, then block this account from using the Store Owner App? This cannot be undone. The Firebase Authentication login record itself will remain.`
     );
     if (!confirmed) return;
     const typedName = window.prompt(`Type "${store.storeName}" to confirm permanent deletion:`);
@@ -168,7 +168,7 @@ export function StoresView({
     setDeletingStoreId(store.storeId);
     try {
       await permanentlyDeleteArchivedStore({ storeId: store.storeId, adminUid });
-      onToast('success', `${store.storeName} was permanently deleted.`);
+      onToast('success', `${store.storeName} data was deleted and Store Owner access was blocked.`);
       if (selectedStoreId === store.storeId) setSelectedStoreId(null);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Could not permanently delete this store.');
