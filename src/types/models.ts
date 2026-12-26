@@ -2,7 +2,7 @@ export type PaymentArrangement = 'pay_after_sale' | 'partial_advance' | 'prepaid
 export type TransactionType = 'supply' | 'sale' | 'damage' | 'payment' | 'due_adjustment';
 export type NotificationCategory = 'supply' | 'payment' | 'due' | 'order' | 'announcement';
 export type RestockOrderStatus = 'whatsapp_draft' | 'confirmed' | 'dispatched' | 'cancelled';
-export type StoreAccountStatus = 'active' | 'disabled' | 'blacklisted';
+export type StoreAccountStatus = 'active' | 'disabled';
 export type RevocationReason = 'deleted' | 'disabled' | 'suspended' | 'security_revocation';
 export type ProductCategory = 'Flower Vase' | 'Candle Jar' | 'Jewelry Box' | 'Gypsum Tray' | 'Gypsum Bowl' | 'Other';
 
@@ -42,6 +42,7 @@ export interface StoreAccount {
   pinEnabled: boolean;
   accountStatus?: StoreAccountStatus;
   accountStatusReason?: string;
+  disabledAt?: Date | null;
   fcmToken?: string;
   createdAt?: Date | null;
   updatedAt?: Date | null;
