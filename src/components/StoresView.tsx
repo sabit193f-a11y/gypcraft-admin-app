@@ -18,7 +18,6 @@ import type {
   CatalogProduct,
   NotificationCategory,
   PaymentArrangement,
-  RevokedUser,
   StoreAccount,
   StoreAccountStatus,
   StoreSubData,
