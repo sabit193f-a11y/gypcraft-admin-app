@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   DownloadCloud,
   Edit3,
@@ -16,7 +16,7 @@ import {
   uploadProductPhoto,
 } from '../services/adminService';
 import type { CatalogProduct } from '../types/models';
-import { formatBDT, slugifyProductId } from '../utils/adminLedger';
+import { auditCatalogAndInventoryIds, formatBDT, slugifyProductId } from '../utils/adminLedger';
 import { ProductImage } from './ProductImage';
 
 interface ProductsViewProps {
@@ -46,11 +46,21 @@ export function ProductsView({ products, onToast }: ProductsViewProps) {
   const [search, setSearch] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
 
+  const idAudit = useMemo(() => auditCatalogAndInventoryIds(products), [products]);
+
   const visibleProducts = products.filter((p) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
-    return p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q);
+    return (
+      p.name.toLowerCase().includes(q) ||
+      p.category.toLowerCase().includes(q) ||
+      p.id.toLowerCase().includes(q) ||
+      (p.embeddedId ?? '').toLowerCase().includes(q)
+    );
   });
+
+  const mismatchCount = idAudit.catalogMismatches.size;
+  const duplicateCount = idAudit.duplicateNameIds.size;
 
   const openNew = () => {
     setEditor({
@@ -224,6 +234,21 @@ export function ProductsView({ products, onToast }: ProductsViewProps) {
         />
       </div>
 
+      {(mismatchCount > 0 || duplicateCount > 0) && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+          {mismatchCount > 0 && (
+            <p className="font-semibold text-[#B42318]">
+              {mismatchCount} {mismatchCount === 1 ? 'product has' : 'products have'} mismatched doc and embedded IDs
+            </p>
+          )}
+          {duplicateCount > 0 && (
+            <p className="font-semibold text-[#9A6700]">
+              {duplicateCount} {duplicateCount === 1 ? 'product shares' : 'products share'} a duplicate name with different IDs
+            </p>
+          )}
+        </div>
+      )}
+
       <div className="bg-white border border-[#E5DDD0] rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm min-w-[760px]">
@@ -248,16 +273,52 @@ export function ProductsView({ products, onToast }: ProductsViewProps) {
                   </td>
                 </tr>
               ) : (
-                visibleProducts.map((p) => (
-                  <tr key={p.id} className="hover:bg-[#FAF7F2]/60">
+                visibleProducts.map((p) => {
+                  const hasMismatch = idAudit.catalogMismatches.has(p.id);
+                  const isDuplicate = idAudit.duplicateNameIds.has(p.id);
+                  const fieldDisplay = p.embeddedId && p.embeddedId.length > 0 ? p.embeddedId : '(missing)';
+                  const rowBg = hasMismatch
+                    ? 'bg-[#FEF4F3] hover:bg-[#FCE8E6]'
+                    : isDuplicate
+                      ? 'bg-[#FBF4E4]/70 hover:bg-[#F7ECDA]'
+                      : 'hover:bg-[#FAF7F2]/60';
+                  return (
+                  <tr key={p.id} className={rowBg}>
                     <td className="py-3 px-5">
                       <div className="flex items-center gap-3">
                         <div className="w-11 h-11 rounded-xl overflow-hidden border border-[#E5DDD0] shrink-0">
                           <ProductImage src={p.imagePath} alt={p.name} />
                         </div>
-                        <div className="min-w-0">
+                        <div className="min-w-0 space-y-0.5">
                           <p className="font-semibold text-[#1A241E]">{p.name}</p>
-                          <p className="text-[11px] text-[#5A665F]">{p.id}</p>
+                          <p className="text-[11px] text-[#5A665F] break-all">
+                            doc:{' '}
+                            <code className="bg-[#F2ECE1] text-[#1A241E] px-1 py-0.5 rounded font-mono">
+                              {p.id}
+                            </code>
+                          </p>
+                          <p className={`text-[11px] break-all ${hasMismatch ? 'text-[#B42318] font-semibold' : 'text-[#5A665F]'}`}>
+                            field:{' '}
+                            <code
+                              className={`px-1 py-0.5 rounded font-mono ${
+                                hasMismatch
+                                  ? 'bg-[#FCE6E3] text-[#B42318]'
+                                  : 'bg-[#F2ECE1] text-[#1A241E]'
+                              }`}
+                            >
+                              {fieldDisplay}
+                            </code>
+                          </p>
+                          {hasMismatch && (
+                            <p className="text-[11px] font-semibold text-[#B42318]">
+                              ID mismatch: doc ID and embedded ID do not match
+                            </p>
+                          )}
+                          {isDuplicate && (
+                            <p className="text-[11px] font-semibold text-[#9A6700]">
+                              Duplicate product name with different IDs
+                            </p>
+                          )}
                         </div>
                       </div>
                     </td>
@@ -294,7 +355,8 @@ export function ProductsView({ products, onToast }: ProductsViewProps) {
                       </button>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

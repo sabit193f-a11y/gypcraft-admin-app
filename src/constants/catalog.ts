@@ -164,6 +164,16 @@ export const INITIAL_CUSTOMER_PRICE_BY_ID: Record<string, number> = Object.fromE
   ).map((p) => [p.id, p.customerPrice])
 );
 
+/**
+ * Read-only backward-compatible alias map for historical catalog ID typos.
+ * Used for canonical report grouping and legacy ID warnings only.
+ * Never mutates Firestore or redirects live writes automatically.
+ */
+export const LEGACY_PRODUCT_ID_ALIASES: Readonly<Record<string, string>> = {
+  'flowre-vase-type-1': 'flower-vase-type-1',
+  'flowre-vase-type-2': 'flower-vase-type-2',
+};
+
 export const PAYMENT_ARRANGEMENT_LABELS: Record<
   PaymentArrangement,
   { label: string; shortLabel: string }

@@ -4,9 +4,23 @@ import type {
   RevokedUser,
   StoreAccount,
   StoreAccountStatus,
+  StoreInventoryItem,
   StorePayment,
   StoreTransaction,
 } from '../types/models';
+import { LEGACY_PRODUCT_ID_ALIASES } from '../constants/catalog';
+
+export function getLegacyCanonicalId(productId: string): string | null {
+  const trimmed = productId.trim();
+  return Object.prototype.hasOwnProperty.call(LEGACY_PRODUCT_ID_ALIASES, trimmed)
+    ? LEGACY_PRODUCT_ID_ALIASES[trimmed]
+    : null;
+}
+
+export function resolveCanonicalProductId(productId: string): string {
+  const trimmed = productId.trim();
+  return getLegacyCanonicalId(trimmed) ?? trimmed;
+}
 
 export function formatBDT(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
@@ -323,6 +337,161 @@ export function resolveStockRestoreQty(sale: {
   return sale.stockDeductedQty;
 }
 
+export function validateSupplyInput(input: {
+  storeId: string;
+  productId: string;
+  txId: string;
+  quantity: number;
+  note?: string;
+}): { ok: true; value: { storeId: string; productId: string; txId: string; quantity: number; note: string } } | { ok: false; error: string } {
+  const storeId = input.storeId.trim();
+  const productId = input.productId.trim();
+  const txId = input.txId.trim();
+  if (!FIRESTORE_ID_REGEX.test(storeId)) {
+    return { ok: false, error: 'Selected store ID is invalid.' };
+  }
+  if (!FIRESTORE_ID_REGEX.test(productId)) {
+    return { ok: false, error: 'Selected product ID is invalid.' };
+  }
+  if (!FIRESTORE_ID_REGEX.test(txId)) {
+    return { ok: false, error: 'Invalid supply transaction ID.' };
+  }
+  if (!Number.isInteger(input.quantity) || input.quantity <= 0 || input.quantity > DIRECT_SALE_LIMITS.maxQty) {
+    return { ok: false, error: 'Supply quantity must be a whole number between 1 and 100,000.' };
+  }
+  const note = (input.note ?? '').trim().slice(0, DIRECT_SALE_LIMITS.maxNote) || 'Stock supply confirmed by GypCraft Admin.';
+  return {
+    ok: true,
+    value: {
+      storeId,
+      productId,
+      txId,
+      quantity: input.quantity,
+      note,
+    },
+  };
+}
+
+/**
+ * Computes incremental store inventory values without overwriting existing stock or counters.
+ * Designed to be written with `{ merge: true }` so any additional Store Owner App fields remain intact.
+ */
+export function planSupplyInventoryUpdate(params: {
+  existingInv: Record<string, unknown> | null;
+  storeId: string;
+  productId: string;
+  quantity: number;
+}): {
+  productId: string;
+  storeId: string;
+  currentStock: number;
+  totalSupplied: number;
+  totalSold: number;
+  totalDamaged: number;
+} {
+  const toNonNeg = (value: unknown): number => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  };
+  const existing = params.existingInv ?? {};
+  return {
+    productId: params.productId,
+    storeId: params.storeId,
+    currentStock: toNonNeg(existing.currentStock) + params.quantity,
+    totalSupplied: toNonNeg(existing.totalSupplied) + params.quantity,
+    totalSold: toNonNeg(existing.totalSold),
+    totalDamaged: toNonNeg(existing.totalDamaged),
+  };
+}
+
+export interface InventorySyncIssue {
+  kind: 'catalog_id_mismatch' | 'inventory_id_mismatch' | 'duplicate_catalog_name' | 'orphan_inventory_id';
+  productId: string;
+  detail: string;
+}
+
+export function normalizeProductNameKey(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * Pure read-only audit of catalog and store inventory IDs to pinpoint partial sync mismatches
+ * without mutating any Firestore data.
+ */
+export function auditCatalogAndInventoryIds(
+  products: CatalogProduct[],
+  inventory: StoreInventoryItem[] = []
+): {
+  catalogMismatches: Map<string, string>;
+  duplicateNameIds: Set<string>;
+  inventoryIssuesByKey: Map<string, InventorySyncIssue[]>;
+  issues: InventorySyncIssue[];
+} {
+  const catalogIds = new Set(products.map((p) => p.id));
+  const catalogMismatches = new Map<string, string>();
+  const namesMap = new Map<string, string[]>();
+  const issues: InventorySyncIssue[] = [];
+
+  for (const p of products) {
+    const embedded = typeof p.embeddedId === 'string' ? p.embeddedId.trim() : '';
+    if (embedded && embedded !== p.id) {
+      catalogMismatches.set(p.id, embedded);
+      issues.push({
+        kind: 'catalog_id_mismatch',
+        productId: p.id,
+        detail: `Catalog doc ID "${p.id}" differs from embedded id field "${embedded}".`,
+      });
+    }
+    const key = normalizeProductNameKey(p.name);
+    if (key) {
+      const list = namesMap.get(key) ?? [];
+      list.push(p.id);
+      namesMap.set(key, list);
+    }
+  }
+
+  const duplicateNameIds = new Set<string>();
+  for (const [, ids] of namesMap) {
+    if (ids.length > 1) {
+      for (const id of ids) duplicateNameIds.add(id);
+      issues.push({
+        kind: 'duplicate_catalog_name',
+        productId: ids[0],
+        detail: `Duplicate catalog name shares multiple IDs: ${ids.join(', ')}.`,
+      });
+    }
+  }
+
+  const inventoryIssuesByKey = new Map<string, InventorySyncIssue[]>();
+  const pushInvIssue = (rowKey: string, issue: InventorySyncIssue) => {
+    const list = inventoryIssuesByKey.get(rowKey) ?? [];
+    list.push(issue);
+    inventoryIssuesByKey.set(rowKey, list);
+    issues.push(issue);
+  };
+
+  for (const inv of inventory) {
+    const docId = (inv.docId ?? inv.productId).trim();
+    const rowKey = `${inv.storeId}:${docId}:${inv.productId}`;
+    if (inv.docId && inv.docId !== inv.productId) {
+      pushInvIssue(rowKey, {
+        kind: 'inventory_id_mismatch',
+        productId: inv.productId,
+        detail: `Inventory doc ID "${inv.docId}" differs from productId field "${inv.productId}".`,
+      });
+    }
+    if (!catalogIds.has(docId) || !catalogIds.has(inv.productId)) {
+      pushInvIssue(rowKey, {
+        kind: 'orphan_inventory_id',
+        productId: inv.productId,
+        detail: `Inventory ID "${docId}" does not match any current catalog product ID.`,
+      });
+    }
+  }
+
+  return { catalogMismatches, duplicateNameIds, inventoryIssuesByKey, issues };
+}
+
 export function calculateDueAdjustment(
   currentDue: number,
   deltaAmount: number
@@ -368,30 +537,42 @@ export function buildProductSalesReport(
 ): ProductSalesSummary[] {
   const map = new Map<string, ProductSalesSummary>();
 
-  for (const p of products) {
-    map.set(p.id, {
-      productId: p.id,
-      name: p.name,
-      imagePath: p.imagePath,
-      wholesalePrice: p.wholesalePrice,
-      customerPrice: p.customerPrice,
-      storeUnitsSold: 0,
-      storeRevenue: 0,
-      directUnitsSold: 0,
-      directRevenue: 0,
-      totalUnitsSold: 0,
-      totalRevenue: 0,
-      unitsSupplied: 0,
-      unitsDamaged: 0,
-    });
+  // Prefer canonical product entries over legacy alias entries when both exist
+  const sortedProducts = [...products].sort((a, b) => {
+    const aIsCanonical = a.id === resolveCanonicalProductId(a.id) ? 0 : 1;
+    const bIsCanonical = b.id === resolveCanonicalProductId(b.id) ? 0 : 1;
+    if (aIsCanonical !== bIsCanonical) return aIsCanonical - bIsCanonical;
+    return Number(b.active) - Number(a.active);
+  });
+
+  for (const p of sortedProducts) {
+    const canonicalId = resolveCanonicalProductId(p.id);
+    if (!map.has(canonicalId)) {
+      map.set(canonicalId, {
+        productId: canonicalId,
+        name: p.name,
+        imagePath: p.imagePath,
+        wholesalePrice: p.wholesalePrice,
+        customerPrice: p.customerPrice,
+        storeUnitsSold: 0,
+        storeRevenue: 0,
+        directUnitsSold: 0,
+        directRevenue: 0,
+        totalUnitsSold: 0,
+        totalRevenue: 0,
+        unitsSupplied: 0,
+        unitsDamaged: 0,
+      });
+    }
   }
 
   const ensureEntry = (
-    id: string,
+    rawId: string,
     name: string,
     wholesalePrice: number | null,
     customerPrice: number | null
   ): ProductSalesSummary => {
+    const id = resolveCanonicalProductId(rawId);
     const existing = map.get(id);
     if (existing) return existing;
     const created: ProductSalesSummary = {

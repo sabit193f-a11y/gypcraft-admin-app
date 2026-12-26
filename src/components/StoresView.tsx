@@ -25,6 +25,7 @@ import type {
   StoreSubData,
 } from '../types/models';
 import {
+  auditCatalogAndInventoryIds,
   formatBDT,
   formatDateTime,
   generateIdempotencyKey,
@@ -86,6 +87,11 @@ export function StoresView({
   const productNameMap = useMemo(
     () => Object.fromEntries(products.map((p) => [p.id, p.name])),
     [products]
+  );
+
+  const inventoryAudit = useMemo(
+    () => auditCatalogAndInventoryIds(products, subData?.inventory ?? []),
+    [products, subData?.inventory]
   );
 
   const filteredStores = useMemo(() => {
@@ -483,19 +489,33 @@ export function StoresView({
                       </td>
                     </tr>
                   ) : (
-                    subData!.inventory.map((inv) => (
-                      <tr key={inv.productId}>
-                        <td className="py-3 px-5 font-medium text-[#1A241E]">
-                          {productNameMap[inv.productId] ?? inv.productId}
-                        </td>
-                        <td className="py-3 px-3 text-right tabular-nums font-semibold text-[#1B4332]">
-                          {inv.currentStock}
-                        </td>
+                    subData!.inventory.map((inv) => {
+                      const docId = inv.docId ?? inv.productId;
+                      const rowKey = `${inv.storeId}:${docId}:${inv.productId}`;
+                      const issues = inventoryAudit.inventoryIssuesByKey.get(rowKey);
+                      return (
+                        <tr key={`${docId}-${inv.productId}`}>
+                          <td className="py-3 px-5 font-medium text-[#1A241E]">
+                            <p>{productNameMap[inv.productId] ?? productNameMap[docId] ?? inv.productId}</p>
+                            <p className="text-[11px] font-normal text-[#5A665F]">
+                              doc: <code className="bg-[#F2ECE1] px-1 rounded">{docId}</code>
+                              {docId !== inv.productId && (
+                                <> · field: <code className="bg-[#FEF4F3] text-[#B42318] px-1 rounded">{inv.productId}</code></>
+                              )}
+                            </p>
+                            {issues && issues.length > 0 && (
+                              <p className="text-[11px] font-normal text-[#B42318] mt-0.5">{issues[0].detail}</p>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 text-right tabular-nums font-semibold text-[#1B4332]">
+                            {inv.currentStock}
+                          </td>
                         <td className="py-3 px-3 text-right tabular-nums text-[#5A665F]">{inv.totalSupplied}</td>
                         <td className="py-3 px-3 text-right tabular-nums text-[#5A665F]">{inv.totalSold}</td>
                         <td className="py-3 px-5 text-right tabular-nums text-[#5A665F]">{inv.totalDamaged}</td>
-                      </tr>
-                    ))
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

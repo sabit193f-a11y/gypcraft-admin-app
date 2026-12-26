@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  auditCatalogAndInventoryIds,
   buildCsv,
   buildProductSalesReport,
   buildTimeSeriesReport,
@@ -8,13 +9,17 @@ import {
   calculateDueAdjustment,
   calculatePaymentApplication,
   getBestAndWorstProducts,
+  getLegacyCanonicalId,
   parseAuthoritativeCustomerPrice,
   planDirectSaleStockDeduction,
+  planSupplyInventoryUpdate,
+  resolveCanonicalProductId,
   resolveStockRestoreQty,
   resolveStoreStatus,
   sanitizeImageUrl,
   slugifyProductId,
   validateDirectSaleInput,
+  validateSupplyInput,
 } from './adminLedger';
 import { INITIAL_GYPCRAFT_CATALOG, PAYMENT_METHODS } from '../constants/catalog';
 import type { DirectSale, StoreAccount, StoreTransaction } from '../types/models';
@@ -469,4 +474,423 @@ test('product sales report does not copy retail price into wholesalePrice for de
     new Date('2026-12-25T10:00:00Z')
   );
   assert.equal(series.reduce((sum, pt) => sum + pt.directSales, 0), 0);
+});
+
+test('validateSupplyInput checks IDs, integer quantity bounds, and note trimming/default', () => {
+  const valid = validateSupplyInput({
+    storeId: 'store_axion_01',
+    productId: 'flower-vase-type-1',
+    txId: 'sup_1735100000_abc123',
+    quantity: 3,
+    note: '  Evening batch delivery  ',
+  });
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.equal(valid.value.storeId, 'store_axion_01');
+    assert.equal(valid.value.productId, 'flower-vase-type-1');
+    assert.equal(valid.value.txId, 'sup_1735100000_abc123');
+    assert.equal(valid.value.quantity, 3);
+    assert.equal(valid.value.note, 'Evening batch delivery');
+  }
+
+  const defaultNote = validateSupplyInput({
+    storeId: 'store_1',
+    productId: 'flower-vase-type-1',
+    txId: 'sup_1',
+    quantity: 1,
+    note: '   ',
+  });
+  assert.equal(defaultNote.ok, true);
+  if (defaultNote.ok) {
+    assert.equal(defaultNote.value.note, 'Stock supply confirmed by GypCraft Admin.');
+  }
+
+  const longNote = validateSupplyInput({
+    storeId: 'store_1',
+    productId: 'flower-vase-type-1',
+    txId: 'sup_1',
+    quantity: 1,
+    note: 'x'.repeat(350),
+  });
+  assert.equal(longNote.ok, true);
+  if (longNote.ok) {
+    assert.equal(longNote.value.note.length, 300);
+  }
+
+  assert.equal(
+    validateSupplyInput({ storeId: 'bad id', productId: 'vase-1', txId: 'sup_1', quantity: 3 }).ok,
+    false
+  );
+  assert.equal(
+    validateSupplyInput({ storeId: 'store_1', productId: 'bad/id', txId: 'sup_1', quantity: 3 }).ok,
+    false
+  );
+  assert.equal(
+    validateSupplyInput({ storeId: 'store_1', productId: 'vase-1', txId: '', quantity: 3 }).ok,
+    false
+  );
+  assert.equal(
+    validateSupplyInput({ storeId: 'store_1', productId: 'vase-1', txId: 'sup_1', quantity: 0 }).ok,
+    false
+  );
+  assert.equal(
+    validateSupplyInput({ storeId: 'store_1', productId: 'vase-1', txId: 'sup_1', quantity: -2 }).ok,
+    false
+  );
+  assert.equal(
+    validateSupplyInput({ storeId: 'store_1', productId: 'vase-1', txId: 'sup_1', quantity: 2.5 }).ok,
+    false
+  );
+  assert.equal(
+    validateSupplyInput({ storeId: 'store_1', productId: 'vase-1', txId: 'sup_1', quantity: 100001 }).ok,
+    false
+  );
+});
+
+test('planSupplyInventoryUpdate starts new doc at quantity and increments existing stock without overwriting counters', () => {
+  const initial = planSupplyInventoryUpdate({
+    existingInv: null,
+    storeId: 'axion-lab',
+    productId: 'flower-vase-type-1',
+    quantity: 3,
+  });
+  assert.deepEqual(initial, {
+    productId: 'flower-vase-type-1',
+    storeId: 'axion-lab',
+    currentStock: 3,
+    totalSupplied: 3,
+    totalSold: 0,
+    totalDamaged: 0,
+  });
+
+  const incremented = planSupplyInventoryUpdate({
+    existingInv: {
+      currentStock: 5,
+      totalSupplied: 10,
+      totalSold: 4,
+      totalDamaged: 1,
+    },
+    storeId: 'axion-lab',
+    productId: 'flower-vase-type-1',
+    quantity: 3,
+  });
+  assert.deepEqual(incremented, {
+    productId: 'flower-vase-type-1',
+    storeId: 'axion-lab',
+    currentStock: 8,
+    totalSupplied: 13,
+    totalSold: 4,
+    totalDamaged: 1,
+  });
+
+  const sanitized = planSupplyInventoryUpdate({
+    existingInv: {
+      currentStock: Number.NaN,
+      totalSupplied: -4,
+      totalSold: '2',
+      totalDamaged: undefined,
+    },
+    storeId: 'axion-lab',
+    productId: 'flower-vase-type-1',
+    quantity: 3,
+  });
+  assert.deepEqual(sanitized, {
+    productId: 'flower-vase-type-1',
+    storeId: 'axion-lab',
+    currentStock: 3,
+    totalSupplied: 3,
+    totalSold: 2,
+    totalDamaged: 0,
+  });
+});
+
+test('idempotent supply retry avoids double stock addition and merge write preserves Store Owner fields', () => {
+  const inventory = new Map<string, Record<string, unknown>>([
+    [
+      'axion-lab/flower-vase-type-1',
+      {
+        productId: 'flower-vase-type-1',
+        storeId: 'axion-lab',
+        currentStock: 2,
+        totalSupplied: 5,
+        totalSold: 3,
+        totalDamaged: 0,
+        customOwnerTag: 'top-shelf',
+      },
+    ],
+  ]);
+  const transactions = new Set<string>();
+  const notifications = new Set<string>();
+
+  const applySupply = (params: { storeId: string; productId: string; txId: string; quantity: number }) => {
+    const validated = validateSupplyInput(params);
+    if (!validated.ok) throw new Error(validated.error);
+    const key = `${validated.value.storeId}/${validated.value.productId}`;
+    const existing = inventory.get(key) ?? null;
+    if (transactions.has(validated.value.txId)) {
+      return {
+        duplicate: true,
+        currentStock: Number(existing?.currentStock ?? 0),
+        totalSupplied: Number(existing?.totalSupplied ?? 0),
+      };
+    }
+    const nextInv = planSupplyInventoryUpdate({
+      existingInv: existing,
+      storeId: validated.value.storeId,
+      productId: validated.value.productId,
+      quantity: validated.value.quantity,
+    });
+    // Simulate Firestore tx.set(..., { merge: true })
+    inventory.set(key, { ...(existing ?? {}), ...nextInv });
+    transactions.add(validated.value.txId);
+    notifications.add(`notif_${validated.value.txId}`);
+    return {
+      duplicate: false,
+      currentStock: nextInv.currentStock,
+      totalSupplied: nextInv.totalSupplied,
+    };
+  };
+
+  const first = applySupply({
+    storeId: 'axion-lab',
+    productId: 'flower-vase-type-1',
+    txId: 'sup_retry_1',
+    quantity: 3,
+  });
+  assert.deepEqual(first, { duplicate: false, currentStock: 5, totalSupplied: 8 });
+  assert.equal(inventory.get('axion-lab/flower-vase-type-1')?.customOwnerTag, 'top-shelf');
+  assert.equal(notifications.size, 1);
+
+  const retry = applySupply({
+    storeId: 'axion-lab',
+    productId: 'flower-vase-type-1',
+    txId: 'sup_retry_1',
+    quantity: 3,
+  });
+  assert.deepEqual(retry, { duplicate: true, currentStock: 5, totalSupplied: 8 });
+  assert.equal(inventory.get('axion-lab/flower-vase-type-1')?.currentStock, 5);
+  assert.equal(inventory.get('axion-lab/flower-vase-type-1')?.totalSupplied, 8);
+  assert.equal(inventory.get('axion-lab/flower-vase-type-1')?.totalSold, 3);
+  assert.equal(inventory.get('axion-lab/flower-vase-type-1')?.customOwnerTag, 'top-shelf');
+  assert.equal(notifications.size, 1);
+  assert.equal(transactions.size, 1);
+});
+
+test('auditCatalogAndInventoryIds flags mismatched doc IDs, duplicate names, and orphan inventory docs', () => {
+  const products = [
+    {
+      id: 'flower-vase-type-1',
+      embeddedId: 'vase-1',
+      name: 'Flower Vase Type 1',
+      category: 'Flower Vase',
+      wholesalePrice: 70,
+      customerPrice: 120,
+      availableSupply: 10,
+      imagePath: '',
+      sortOrder: 1,
+      active: true,
+    },
+    {
+      id: 'candle-jar-type-2-wax',
+      embeddedId: 'candle-jar-type-2-wax',
+      name: 'Candle Jar Type 2 (With Candle)',
+      category: 'Candle Jar',
+      wholesalePrice: 40,
+      customerPrice: 50,
+      availableSupply: 10,
+      imagePath: '',
+      sortOrder: 6,
+      active: true,
+    },
+    {
+      id: 'candle-jar-type-2-with-candle',
+      embeddedId: 'candle-jar-type-2-with-candle',
+      name: '  candle jar type 2 (with candle) ',
+      category: 'Candle Jar',
+      wholesalePrice: 40,
+      customerPrice: 50,
+      availableSupply: 5,
+      imagePath: '',
+      sortOrder: 12,
+      active: true,
+    },
+  ];
+  const inventory = [
+    {
+      docId: 'flower-vase-type-1',
+      productId: 'flower-vase-type-1',
+      storeId: 'axion-lab',
+      currentStock: 5,
+      totalSupplied: 5,
+      totalSold: 0,
+      totalDamaged: 0,
+    },
+    {
+      docId: 'candle-jar-type-1',
+      productId: 'jar-type-1',
+      storeId: 'axion-lab',
+      currentStock: 5,
+      totalSupplied: 5,
+      totalSold: 0,
+      totalDamaged: 0,
+    },
+  ];
+
+  const audit = auditCatalogAndInventoryIds(products, inventory);
+  assert.equal(audit.catalogMismatches.get('flower-vase-type-1'), 'vase-1');
+  assert.equal(audit.duplicateNameIds.has('candle-jar-type-2-wax'), true);
+  assert.equal(audit.duplicateNameIds.has('candle-jar-type-2-with-candle'), true);
+  assert.equal(audit.duplicateNameIds.has('flower-vase-type-1'), false);
+
+  const mismatchedInv = audit.inventoryIssuesByKey.get('axion-lab:candle-jar-type-1:jar-type-1') ?? [];
+  assert.ok(mismatchedInv.some((i) => i.kind === 'inventory_id_mismatch'));
+  assert.ok(mismatchedInv.some((i) => i.kind === 'orphan_inventory_id'));
+  assert.equal(audit.inventoryIssuesByKey.get('axion-lab:flower-vase-type-1:flower-vase-type-1'), undefined);
+});
+
+test('legacy Flower Vase ID aliases resolve canonically and merge historical records in product reports', () => {
+  assert.equal(getLegacyCanonicalId('flowre-vase-type-1'), 'flower-vase-type-1');
+  assert.equal(getLegacyCanonicalId('flowre-vase-type-2'), 'flower-vase-type-2');
+  assert.equal(getLegacyCanonicalId('flower-vase-type-1'), null);
+  assert.equal(getLegacyCanonicalId('toString'), null);
+  assert.equal(resolveCanonicalProductId('flowre-vase-type-1'), 'flower-vase-type-1');
+  assert.equal(resolveCanonicalProductId(' flowre-vase-type-2 '), 'flower-vase-type-2');
+  assert.equal(resolveCanonicalProductId('flower-vase-type-1'), 'flower-vase-type-1');
+
+  const now = new Date('2026-12-25T10:00:00Z');
+  const products = [
+    // Legacy inactive doc listed BEFORE canonical doc to verify canonical wins regardless of order
+    {
+      id: 'flowre-vase-type-1',
+      name: 'Flower Vase Type 1 (Legacy)',
+      category: 'Flower Vase',
+      wholesalePrice: 70,
+      customerPrice: 120,
+      availableSupply: 10,
+      imagePath: '',
+      sortOrder: 1,
+      active: false,
+    },
+    {
+      id: 'flower-vase-type-1',
+      name: 'Flower Vase Type 1',
+      category: 'Flower Vase',
+      wholesalePrice: 70,
+      customerPrice: 120,
+      availableSupply: 20,
+      imagePath: '/assets/v1.png',
+      sortOrder: 1,
+      active: true,
+    },
+    // Only legacy doc exists for Type 2 — should still report under canonical ID
+    {
+      id: 'flowre-vase-type-2',
+      name: 'Flower Vase Type 2',
+      category: 'Flower Vase',
+      wholesalePrice: 80,
+      customerPrice: 130,
+      availableSupply: 5,
+      imagePath: '/assets/v2.png',
+      sortOrder: 2,
+      active: true,
+    },
+  ];
+  const txs: StoreTransaction[] = [
+    {
+      id: 'tx_legacy_sup',
+      storeId: 'axion',
+      type: 'supply',
+      productId: 'flowre-vase-type-1',
+      productName: 'Flower Vase Type 1',
+      quantity: 3,
+      unitPrice: 70,
+      totalAmount: 210,
+      dueDelta: 0,
+      advanceUsed: 0,
+      paymentArrangement: 'pay_after_sale',
+      note: '',
+      createdBy: 'admin',
+      createdAt: now,
+    },
+    {
+      id: 'tx_canon_sup',
+      storeId: 'axion',
+      type: 'supply',
+      productId: 'flower-vase-type-1',
+      productName: 'Flower Vase Type 1',
+      quantity: 5,
+      unitPrice: 70,
+      totalAmount: 350,
+      dueDelta: 0,
+      advanceUsed: 0,
+      paymentArrangement: 'pay_after_sale',
+      note: '',
+      createdBy: 'admin',
+      createdAt: now,
+    },
+    {
+      id: 'tx_legacy_sale',
+      storeId: 'axion',
+      type: 'sale',
+      productId: 'flowre-vase-type-2',
+      productName: 'Flower Vase Type 2',
+      quantity: 2,
+      unitPrice: 80,
+      totalAmount: 160,
+      dueDelta: 160,
+      advanceUsed: 0,
+      paymentArrangement: 'pay_after_sale',
+      note: '',
+      createdBy: 'axion',
+      createdAt: now,
+    },
+  ];
+  const direct: DirectSale[] = [
+    {
+      id: 'ds_legacy_v1',
+      productId: 'flowre-vase-type-1',
+      productName: 'Flower Vase Type 1',
+      quantity: 1,
+      unitPrice: 120,
+      totalAmount: 120,
+      customerName: 'Walk-in',
+      customerPhone: '',
+      paymentMethod: 'Cash',
+      note: '',
+      createdBy: 'admin',
+      createdAt: now,
+    },
+    {
+      id: 'ds_canon_v1',
+      productId: 'flower-vase-type-1',
+      productName: 'Flower Vase Type 1',
+      quantity: 2,
+      unitPrice: 120,
+      totalAmount: 240,
+      customerName: 'Walk-in',
+      customerPhone: '',
+      paymentMethod: 'Cash',
+      note: '',
+      createdBy: 'admin',
+      createdAt: now,
+    },
+  ];
+
+  const report = buildProductSalesReport(products, txs, direct);
+  assert.equal(report.length, 2);
+
+  const v1 = report.find((r) => r.productId === 'flower-vase-type-1')!;
+  assert.equal(v1.name, 'Flower Vase Type 1');
+  assert.equal(v1.imagePath, '/assets/v1.png');
+  assert.equal(v1.unitsSupplied, 8);
+  assert.equal(v1.directUnitsSold, 3);
+  assert.equal(v1.directRevenue, 360);
+  assert.equal(v1.totalUnitsSold, 3);
+  assert.equal(v1.totalRevenue, 360);
+
+  const v2 = report.find((r) => r.productId === 'flower-vase-type-2')!;
+  assert.equal(v2.storeUnitsSold, 2);
+  assert.equal(v2.storeRevenue, 160);
+  assert.equal(v2.totalUnitsSold, 2);
+  assert.equal(v2.totalRevenue, 160);
 });

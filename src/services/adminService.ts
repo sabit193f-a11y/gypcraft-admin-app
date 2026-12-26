@@ -44,9 +44,11 @@ import {
   FIRESTORE_ID_REGEX,
   parseAuthoritativeCustomerPrice,
   planDirectSaleStockDeduction,
+  planSupplyInventoryUpdate,
   resolveStockRestoreQty,
   sanitizeImageUrl,
   validateDirectSaleInput,
+  validateSupplyInput,
 } from '../utils/adminLedger';
 import { db, handleFirestoreError, isPermissionDeniedError, OperationType, storage } from './firebase';
 
@@ -77,8 +79,11 @@ function mapCatalogDoc(id: string, data: Record<string, unknown>): CatalogProduc
   const wholesalePrice = num(data.wholesalePrice);
   // STRICT: Never fall back to wholesalePrice or hardcoded defaults for customerPrice.
   const customerPrice = parseAuthoritativeCustomerPrice(data.customerPrice);
+  const embeddedId =
+    data.id === undefined || data.id === null ? undefined : String(data.id).trim();
   return {
     id,
+    embeddedId,
     name: String(data.name ?? id),
     category: String(data.category ?? 'Other'),
     wholesalePrice,
@@ -345,6 +350,7 @@ export async function fetchStoreSubData(store: StoreAccount): Promise<StoreSubDa
     const inventory: StoreInventoryItem[] = invSnap.docs.map((d) => {
       const data = d.data() as Record<string, unknown>;
       return {
+        docId: d.id,
         productId: String(data.productId ?? d.id),
         storeId: String(data.storeId ?? sid),
         currentStock: num(data.currentStock),
@@ -659,55 +665,104 @@ export async function adminConfirmSupply(params: {
   txId: string;
   note?: string;
   deductGlobalSupply?: boolean;
-}): Promise<void> {
-  if (!Number.isInteger(params.quantity) || params.quantity <= 0) {
-    throw new Error('Supply quantity must be a whole number greater than zero.');
+}): Promise<{
+  duplicate: boolean;
+  productId: string;
+  productName: string;
+  currentStock: number;
+  totalSupplied: number;
+}> {
+  const inputCheck = validateSupplyInput({
+    storeId: params.storeId,
+    productId: params.product.id,
+    txId: params.txId,
+    quantity: params.quantity,
+    note: params.note,
+  });
+  if (!inputCheck.ok) {
+    throw new Error(inputCheck.error);
   }
-  const storeRef = doc(db, 'stores', params.storeId);
-  const invRef = doc(db, 'stores', params.storeId, 'inventory', params.product.id);
-  const txRef = doc(db, 'stores', params.storeId, 'transactions', params.txId);
-  const notifRef = doc(db, 'stores', params.storeId, 'notifications', `notif_${params.txId}`);
-  const catalogRef = doc(db, 'catalog', params.product.id);
+  const fields = inputCheck.value;
+
+  const storeRef = doc(db, 'stores', fields.storeId);
+  const invRef = doc(db, 'stores', fields.storeId, 'inventory', fields.productId);
+  const txRef = doc(db, 'stores', fields.storeId, 'transactions', fields.txId);
+  const notifRef = doc(db, 'stores', fields.storeId, 'notifications', `notif_${fields.txId}`);
+  const catalogRef = doc(db, 'catalog', fields.productId);
 
   try {
-    await runTransaction(db, async (tx) => {
+    return await runTransaction(db, async (tx) => {
       const storeSnap = await tx.get(storeRef);
       if (!storeSnap.exists()) throw new Error('Store account not found.');
+
       const dupSnap = await tx.get(txRef);
-      if (dupSnap.exists()) {
-        throw new Error('Duplicate supply transaction prevented.');
-      }
       const invSnap = await tx.get(invRef);
-      const catSnap = params.deductGlobalSupply ? await tx.get(catalogRef) : null;
+      if (dupSnap.exists()) {
+        // Idempotent retry: do NOT increment stock, supply history, or notifications again
+        const existingInv = invSnap.exists() ? (invSnap.data() as Record<string, unknown>) : {};
+        const existingTx = dupSnap.data() as Record<string, unknown>;
+        return {
+          duplicate: true,
+          productId: fields.productId,
+          productName: String(existingTx.productName ?? params.product.name),
+          currentStock: num(existingInv.currentStock),
+          totalSupplied: num(existingInv.totalSupplied),
+        };
+      }
+
+      const catSnap = await tx.get(catalogRef);
+      if (!catSnap.exists()) {
+        throw new Error('Selected product no longer exists in the catalog.');
+      }
+
+      const catData = catSnap.data() as Record<string, unknown>;
+      const embeddedProductId = typeof catData.id === 'string' ? catData.id.trim() : '';
+      if (embeddedProductId && embeddedProductId !== catSnap.id) {
+        throw new Error(
+          `Catalog product ID mismatch: document ID "${catSnap.id}" differs from id field "${embeddedProductId}". Fix this product in Catalog before supplying so Store Owner inventory matches.`
+        );
+      }
 
       const storeData = storeSnap.data() as Record<string, unknown>;
-      const invData = invSnap.exists()
-        ? (invSnap.data() as Record<string, unknown>)
-        : { currentStock: 0, totalSupplied: 0, totalSold: 0, totalDamaged: 0 };
+      const embeddedStoreId = typeof storeData.storeId === 'string' ? storeData.storeId.trim() : '';
+      if (embeddedStoreId && embeddedStoreId !== storeSnap.id) {
+        throw new Error(
+          `Store ID mismatch: document ID "${storeSnap.id}" differs from storeId field "${embeddedStoreId}".`
+        );
+      }
 
-      const unitPrice = Math.max(0, Math.round(params.product.wholesalePrice));
-      const totalAmount = Math.round(params.quantity * unitPrice);
-
-      tx.set(invRef, {
-        productId: params.product.id,
-        storeId: params.storeId,
-        currentStock: num(invData.currentStock) + params.quantity,
-        totalSupplied: num(invData.totalSupplied) + params.quantity,
-        totalSold: num(invData.totalSold),
-        totalDamaged: num(invData.totalDamaged),
-        updatedAt: serverTimestamp(),
+      const invData = invSnap.exists() ? (invSnap.data() as Record<string, unknown>) : null;
+      const nextInv = planSupplyInventoryUpdate({
+        existingInv: invData,
+        storeId: fields.storeId,
+        productId: fields.productId,
+        quantity: fields.quantity,
       });
+
+      const authoritativeName = String(catData.name ?? params.product.name).trim().slice(0, 120) || fields.productId;
+      const unitPrice = Math.max(0, Math.round(num(catData.wholesalePrice)));
+      const totalAmount = Math.round(fields.quantity * unitPrice);
+
+      // Use merge: true so existing inventory fields from the Store Owner App are preserved intact
+      tx.set(
+        invRef,
+        {
+          ...nextInv,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
 
       tx.update(storeRef, {
-        totalStock: num(storeData.totalStock) + params.quantity,
-        totalSupplied: num(storeData.totalSupplied) + params.quantity,
+        totalStock: num(storeData.totalStock) + fields.quantity,
+        totalSupplied: num(storeData.totalSupplied) + fields.quantity,
         updatedAt: serverTimestamp(),
       });
 
-      if (catSnap && catSnap.exists()) {
-        const currentAvail = num((catSnap.data() as Record<string, unknown>).availableSupply);
+      if (params.deductGlobalSupply) {
+        const currentAvail = num(catData.availableSupply);
         tx.update(catalogRef, {
-          availableSupply: Math.max(0, currentAvail - params.quantity),
+          availableSupply: Math.max(0, currentAvail - fields.quantity),
           updatedAt: serverTimestamp(),
         });
       }
@@ -718,34 +773,42 @@ export async function adminConfirmSupply(params: {
           : 'pay_after_sale';
 
       tx.set(txRef, {
-        id: params.txId,
-        storeId: params.storeId,
+        id: fields.txId,
+        storeId: fields.storeId,
         type: 'supply',
-        productId: params.product.id,
-        productName: params.product.name.slice(0, 120),
-        quantity: params.quantity,
+        productId: fields.productId,
+        productName: authoritativeName,
+        quantity: fields.quantity,
         unitPrice,
         totalAmount,
         dueDelta: 0,
         advanceUsed: 0,
         paymentArrangement: arrangement,
-        note: (params.note ?? 'Stock supply confirmed by GypCraft Admin.').slice(0, 300),
+        note: fields.note,
         createdBy: params.adminUid,
         createdAt: serverTimestamp(),
       });
 
       tx.set(notifRef, {
-        id: `notif_${params.txId}`,
-        storeId: params.storeId,
+        id: `notif_${fields.txId}`,
+        storeId: fields.storeId,
         category: 'supply' as NotificationCategory,
         title: 'Product Supply Confirmed',
-        body: `${params.quantity} × ${params.product.name} added to your store inventory.`.slice(0, 500),
+        body: `${fields.quantity} × ${authoritativeName} added to your store inventory.`.slice(0, 500),
         read: false,
         createdAt: serverTimestamp(),
       });
+
+      return {
+        duplicate: false,
+        productId: fields.productId,
+        productName: authoritativeName,
+        currentStock: nextInv.currentStock,
+        totalSupplied: nextInv.totalSupplied,
+      };
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `stores/${params.storeId}/transactions/${params.txId}`);
+    handleFirestoreError(err, OperationType.WRITE, `stores/${fields.storeId}/transactions/${fields.txId}`);
   }
 }
 

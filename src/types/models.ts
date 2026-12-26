@@ -8,6 +8,7 @@ export type ProductCategory = 'Flower Vase' | 'Candle Jar' | 'Jewelry Box' | 'Gy
 
 export interface CatalogProduct {
   id: string;
+  embeddedId?: string;
   name: string;
   category: ProductCategory | string;
   wholesalePrice: number;
@@ -60,6 +61,7 @@ export interface AdminMember {
 }
 
 export interface StoreInventoryItem {
+  docId?: string;
   productId: string;
   storeId: string;
   currentStock: number;
