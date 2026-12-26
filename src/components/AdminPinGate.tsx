@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { AlertCircle, Delete, Lock, LogOut, ShieldCheck } from 'lucide-react';
-import { readAdminPin, saveAdminPin, verifyAdminPin } from '../utils/adminPin';
+import { clearAdminPin, readAdminPin, saveAdminPin, verifyAdminPin } from '../utils/adminPin';
 
 const MAX_ATTEMPTS = 5;
 const LOCK_SECONDS = 30;
@@ -115,7 +115,7 @@ export function AdminPinGate({ uid, onSignOut, children }: AdminPinGateProps) {
           <button type="button" disabled={busy||cooldown>0} onClick={()=>void acceptDigit('0')} className="h-14 rounded-xl border border-[#E5DDD0] bg-[#FAF7F2] text-xl font-semibold text-[#1A241E] disabled:opacity-50">0</button>
           <button type="button" disabled={busy||cooldown>0||digits.length===0} onClick={()=>setDigits(v=>v.slice(0,-1))} aria-label="Delete last digit" className="h-14 rounded-xl border border-[#E5DDD0] bg-[#FAF7F2] flex items-center justify-center"><Delete className="w-5 h-5"/></button>
         </div>
-        <button type="button" onClick={onSignOut} className="inline-flex items-center gap-2 text-xs font-semibold text-[#5A665F]"><LogOut className="w-4 h-4"/>Sign out</button>
+        <button type="button" onClick={() => { clearAdminPin(uid); onSignOut(); }} className="inline-flex items-center gap-2 text-xs font-semibold text-[#5A665F]"><LogOut className="w-4 h-4"/>Forgot PIN? Sign out & recover</button>
       </section>
     </div>
   );
