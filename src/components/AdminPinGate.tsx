@@ -14,6 +14,7 @@ interface AdminPinGateProps {
 export function AdminPinGate({ uid, onSignOut, children }: AdminPinGateProps) {
   const [ready, setReady] = useState(false);
   const [setup, setSetup] = useState(false);
+  const [unlocked, setUnlocked] = useState(false);
   const [digits, setDigits] = useState('');
   const [confirmDigits, setConfirmDigits] = useState('');
   const [step, setStep] = useState<'enter' | 'create' | 'confirm'>('enter');
@@ -56,6 +57,7 @@ export function AdminPinGate({ uid, onSignOut, children }: AdminPinGateProps) {
         } else {
           await saveAdminPin(uid, next);
           setSetup(false);
+          setUnlocked(true);
           setDigits('');
         }
       } else {
@@ -63,6 +65,7 @@ export function AdminPinGate({ uid, onSignOut, children }: AdminPinGateProps) {
         if (valid) {
           setAttempts(0);
           setSetup(false);
+          setUnlocked(true);
           setDigits('');
         } else {
           const count = attempts + 1;
@@ -93,7 +96,8 @@ export function AdminPinGate({ uid, onSignOut, children }: AdminPinGateProps) {
       : 'Unlock GypCraft Admin to continue.';
 
   if (!ready) return null;
-  if (!setup) return (
+  if (unlocked) return <>{children}</>;
+  return (
     <div className="fixed inset-0 z-[100] bg-[#FAF7F2] flex items-center justify-center p-4">
       <section className="w-full max-w-sm rounded-2xl border border-[#E5DDD0] bg-white p-6 text-center shadow-xl space-y-5">
         <div className="mx-auto w-12 h-12 rounded-2xl bg-[#E8F0EC] text-[#1B4332] flex items-center justify-center"><ShieldCheck className="w-6 h-6" /></div>
@@ -113,5 +117,4 @@ export function AdminPinGate({ uid, onSignOut, children }: AdminPinGateProps) {
       </section>
     </div>
   );
-  return <>{children}</>;
 }
