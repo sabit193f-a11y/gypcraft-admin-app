@@ -307,14 +307,26 @@ export default {
       const completed: string[] = [];
       try {
         for (const target of targets) {
+          // Revoke Store access before removing either active or archived data.
           await writeRevocation(accessToken, env, target.storeId, adminUid);
-          for (const collectionId of target.roots) {
+          // Always inspect both roots again: a disabled Store may be moving to Archive
+          // while the reset is starting.
+          for (const collectionId of ["stores", "archivedStores"]) {
             const docName = `projects/${env.FIREBASE_PROJECT_ID}/databases/${env.FIRESTORE_DATABASE_ID}/documents/${collectionId}/${target.storeId}`;
+            const rootUrl = `${root}/${collectionId}/${target.storeId}`;
+            const rootDocument = await getDocument(accessToken, rootUrl);
+            let childCollections: string[] = [];
+            try {
+              childCollections = await listCollectionIds(accessToken, docName);
+            } catch (error) {
+              if (!(error instanceof Error && error.message.includes("(404)"))) throw error;
+            }
+            if (!rootDocument && childCollections.length === 0) continue;
             await deleteDocumentTree(accessToken, docName, counter);
-            await firestore(accessToken, `${root}/${collectionId}/${target.storeId}`, { method: "DELETE" }).catch(error => {
+            await firestore(accessToken, rootUrl, { method: "DELETE" }).catch(error => {
               if (!(error instanceof Error && error.message.includes("(404)"))) throw error;
             });
-            counter.count += 1;
+            if (rootDocument) counter.count += 1;
           }
           completed.push(target.storeId);
         }
