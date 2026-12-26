@@ -82,3 +82,57 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+
+/* Admin theme */
+html.dark {
+  color-scheme: dark;
+  background: #101713;
+  color: #e6efe9;
+}
+html.dark body {
+  background: #101713 !important;
+  color: #e6efe9 !important;
+}
+html.dark [class~="bg-white"] {
+  background-color: #18231d !important;
+}
+html.dark [class*="bg-[#FAF7F2]"] {
+  background-color: #101713 !important;
+}
+html.dark [class*="bg-[#F2ECE1]"],
+html.dark [class*="bg-[#E8F0EC]"],
+html.dark [class*="bg-[#F7F1E3]"] {
+  background-color: #202d25 !important;
+}
+html.dark [class*="border-[#E5DDD0]"],
+html.dark [class*="border-[#D8CEBE]"],
+html.dark [class*="border-[#EFEAE0]"],
+html.dark [class*="border-[#F2ECE1]"] {
+  border-color: #34443a !important;
+}
+html.dark [class*="text-[#1A241E]"],
+html.dark [class*="text-[#1A2"] {
+  color: #e6efe9 !important;
+}
+html.dark [class*="text-[#5A665F]"] {
+  color: #aab8af !important;
+}
+html.dark [class*="text-[#1B4332]"] {
+  color: #9dc9ad !important;
+}
+html.dark [class*="text-[#7A3E00]"],
+html.dark [class*="text-[#6B4E16]"] {
+  color: #e6c98c !important;
+}
+html.dark input,
+html.dark select,
+html.dark textarea {
+  background-color: #17231c !important;
+  color: #e6efe9 !important;
+  border-color: #34443a !important;
+}
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #91a197 !important;
+}
