@@ -27,7 +27,7 @@ import { SupplyView } from './components/SupplyView';
 import { SettingsView } from './components/SettingsView';
 import { ToastStack } from './components/Toast';
 import {
-  archiveOverdueDisabledStores,
+  archiveDisabledStores,
   fetchAggregatedLedger,
   fetchDirectSales,
   subscribeArchivedStores,
@@ -195,13 +195,6 @@ export default function App() {
   useEffect(() => {
     if (!adminMember || stores.length === 0) return;
 
-    const candidates = stores.filter(
-      (store) =>
-        store.accountStatus === 'disabled' &&
-        !archiveInFlightRef.current.has(store.storeId)
-    );
-    if (candidates.length === 0) return;
-
     const runArchiveCheck = () => {
       const candidates = stores.filter(
         (store) =>
@@ -211,7 +204,7 @@ export default function App() {
       if (candidates.length === 0) return;
 
       candidates.forEach((store) => archiveInFlightRef.current.add(store.storeId));
-      void archiveOverdueDisabledStores(candidates)
+      void archiveDisabledStores(candidates)
         .then((ids) => {
           if (ids.length > 0) {
             showToast('info', `${ids.length} disabled store(s) moved to Archive.`);
