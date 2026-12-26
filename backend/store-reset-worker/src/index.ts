@@ -142,7 +142,7 @@ function validateStoreIds(value: unknown): string[] {
   return ids;
 }
 
-async function getDocument(token: string, path: string): Promise<any | null> {
+    return await firestore(token, path);
   try {
     return await firestore(token, `${databaseRootFromPath(path)}`);
   } catch (error) {
@@ -152,7 +152,7 @@ async function getDocument(token: string, path: string): Promise<any | null> {
 }
 
 function databaseRootFromPath(documentName: string): string {
-  const match = documentName.match(/^(projects\\/[^/]+\\/databases\\/[^/]+)\\/documents\\//);
+  const match = documentName.match(/^(projects\/[^/]+\/databases\/[^/]+)\/documents\//);
   if (!match) throw new Error("Invalid Firestore document resource name.");
   return `${API}/${match[1]}/documents`;
 }
@@ -233,9 +233,6 @@ async function writeRevocation(token: string, env: Env, storeId: string, adminUi
   });
 }
 
-async function run(): Promise<Response> {
-  return json({ error: "Not initialized" }, 500);
-}
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
