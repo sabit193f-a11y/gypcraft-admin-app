@@ -41,6 +41,7 @@ import {
   calculateDirectSaleTotal,
   calculateDueAdjustment,
   calculatePaymentApplication,
+  checkLegacySupplyBlock,
   FIRESTORE_ID_REGEX,
   parseAuthoritativeCustomerPrice,
   planDirectSaleStockDeduction,
@@ -683,6 +684,10 @@ export async function adminConfirmSupply(params: {
     throw new Error(inputCheck.error);
   }
   const fields = inputCheck.value;
+  const legacyBlock = checkLegacySupplyBlock(fields.productId);
+  if (legacyBlock.blocked) {
+    throw new Error(legacyBlock.reason);
+  }
 
   const storeRef = doc(db, 'stores', fields.storeId);
   const invRef = doc(db, 'stores', fields.storeId, 'inventory', fields.productId);

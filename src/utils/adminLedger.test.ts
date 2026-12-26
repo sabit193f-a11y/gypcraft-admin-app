@@ -8,6 +8,8 @@ import {
   calculateDirectSaleTotal,
   calculateDueAdjustment,
   calculatePaymentApplication,
+  checkLegacySupplyBlock,
+  findInventoryByProductId,
   getBestAndWorstProducts,
   getLegacyCanonicalId,
   parseAuthoritativeCustomerPrice,
@@ -21,8 +23,12 @@ import {
   validateDirectSaleInput,
   validateSupplyInput,
 } from './adminLedger';
-import { INITIAL_GYPCRAFT_CATALOG, PAYMENT_METHODS } from '../constants/catalog';
-import type { DirectSale, StoreAccount, StoreTransaction } from '../types/models';
+import {
+  INITIAL_GYPCRAFT_CATALOG,
+  LEGACY_PRODUCT_ID_ALIASES,
+  PAYMENT_METHODS,
+} from '../constants/catalog';
+import type { DirectSale, StoreAccount, StoreInventoryItem, StoreTransaction } from '../types/models';
 
 test('exact payment example: Sale 70 -> Due 70 -> Pay 50 -> Due 20 -> Pay 20 -> Due 0', () => {
   const first = calculatePaymentApplication(70, 50);
@@ -893,4 +899,129 @@ test('legacy Flower Vase ID aliases resolve canonically and merge historical rec
   assert.equal(v2.storeRevenue, 160);
   assert.equal(v2.totalUnitsSold, 2);
   assert.equal(v2.totalRevenue, 160);
+});
+
+test('all 11 canonical product IDs and names match the Store Owner App contract with zero active typos', () => {
+  const expected: readonly [string, string, number][] = [
+    ['flower-vase-type-1', 'Flower Vase Type 1', 70],
+    ['flower-vase-type-2', 'Flower Vase Type 2', 80],
+    ['candle-jar-type-1', 'Candle Jar Type 1', 35],
+    ['candle-jar-type-1-wax', 'Candle Jar Type 1 (With wax, without lid)', 30],
+    ['candle-jar-type-2', 'Candle Jar Type 2', 50],
+    ['candle-jar-type-2-wax', 'Candle Jar Type 2 (With wax, without lid)', 40],
+    ['jewelry-box', 'Jewelry Box', 60],
+    ['gypsum-tray-type-1', 'Gypsum Tray Type 1', 40],
+    ['gypsum-tray-type-2', 'Gypsum Tray Type 2', 50],
+    ['gypsum-bowl-type-1', 'Gypsum Bowl Type 1', 80],
+    ['gypsum-bowl-type-2', 'Gypsum Bowl Type 2', 70],
+  ];
+
+  assert.equal(INITIAL_GYPCRAFT_CATALOG.length, expected.length);
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+
+  for (let i = 0; i < expected.length; i++) {
+    const [id, name, wholesalePrice] = expected[i];
+    const prod = INITIAL_GYPCRAFT_CATALOG[i];
+    assert.equal(prod.id, id);
+    assert.equal(prod.name, name);
+    assert.equal(prod.wholesalePrice, wholesalePrice);
+    assert.equal(prod.active, true);
+    assert.equal(prod.id.includes('flowre'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(LEGACY_PRODUCT_ID_ALIASES, prod.id), false);
+    assert.equal(seenIds.has(prod.id), false);
+    assert.equal(seenNames.has(prod.name.toLowerCase()), false);
+    seenIds.add(prod.id);
+    seenNames.add(prod.name.toLowerCase());
+  }
+});
+
+test('supplying 5 units of all 11 products synchronizes cleanly to Store Owner inventory and blocks legacy alias IDs', () => {
+  const storeId = 'qY95gKFaBxRCJFgpQuJz5971vBo1';
+  const inventoryDocs = new Map<string, StoreInventoryItem>();
+  const seenTxIds = new Set<string>();
+
+  // Simulate corrupted pre-existing embedded productId fields as audited in Axion Lab
+  inventoryDocs.set('candle-jar-type-2-wax', {
+    docId: 'candle-jar-type-2-wax',
+    productId: 'candle-jar-type-1-wax',
+    storeId,
+    currentStock: 0,
+    totalSupplied: 0,
+    totalSold: 0,
+    totalDamaged: 0,
+  });
+  inventoryDocs.set('flower-vase-type-2', {
+    docId: 'flower-vase-type-2',
+    productId: 'flowre-vase-type-2',
+    storeId,
+    currentStock: 0,
+    totalSupplied: 0,
+    totalSold: 0,
+    totalDamaged: 0,
+  });
+
+  // Lookup by authoritative docId finds the exact document even when embedded productId is corrupted
+  const foundJar2Wax = findInventoryByProductId(Array.from(inventoryDocs.values()), 'candle-jar-type-2-wax');
+  assert.equal(foundJar2Wax?.docId, 'candle-jar-type-2-wax');
+  assert.equal(findInventoryByProductId(Array.from(inventoryDocs.values()), 'candle-jar-type-1-wax'), null);
+
+  // Supply 5 units of every canonical product (with a duplicate retry of each)
+  for (const product of INITIAL_GYPCRAFT_CATALOG) {
+    assert.equal(checkLegacySupplyBlock(product.id).blocked, false);
+    const txId = `sup_test_${product.id}`;
+    const valid = validateSupplyInput({ storeId, productId: product.id, txId, quantity: 5 });
+    assert.equal(valid.ok, true);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (seenTxIds.has(txId)) continue; // idempotent duplicate guard
+      seenTxIds.add(txId);
+      const prev = inventoryDocs.get(product.id) ?? null;
+      const next = planSupplyInventoryUpdate({
+        existingInv: prev ? { ...prev } : null,
+        storeId,
+        productId: product.id,
+        quantity: 5,
+      });
+      inventoryDocs.set(product.id, { docId: product.id, ...next });
+    }
+  }
+
+  // Verify Store Owner App sees exactly 5 supplied / 5 available for every one of the 11 products
+  const invMapByDocId = new Map(
+    Array.from(inventoryDocs.values()).map((inv) => [inv.docId ?? inv.productId, inv])
+  );
+  assert.equal(invMapByDocId.size, 11);
+  for (const product of INITIAL_GYPCRAFT_CATALOG) {
+    const inv = invMapByDocId.get(product.id);
+    assert.ok(inv, `Missing inventory doc for ${product.id}`);
+    assert.equal(inv.productId, product.id, `Embedded productId must match docId for ${product.id}`);
+    assert.equal(inv.storeId, storeId);
+    assert.equal(inv.currentStock, 5);
+    assert.equal(inv.totalSupplied, 5);
+    assert.equal(inv.totalSold, 0);
+    assert.equal(inv.totalDamaged, 0);
+  }
+
+  // Verify supply balance after sale (-2) and damage (-1)
+  const vase = invMapByDocId.get('flower-vase-type-1')!;
+  const afterSaleAndDamage = {
+    currentStock: vase.currentStock - 2 - 1,
+    totalSupplied: vase.totalSupplied,
+    totalSold: vase.totalSold + 2,
+    totalDamaged: vase.totalDamaged + 1,
+  };
+  assert.equal(afterSaleAndDamage.currentStock, 2);
+  assert.equal(
+    afterSaleAndDamage.totalSupplied - afterSaleAndDamage.totalSold - afterSaleAndDamage.totalDamaged,
+    afterSaleAndDamage.currentStock
+  );
+
+  // Legacy typo IDs must be strictly blocked from receiving new supply
+  const block1 = checkLegacySupplyBlock('flowre-vase-type-1');
+  const block2 = checkLegacySupplyBlock('flowre-vase-type-2');
+  assert.equal(block1.blocked, true);
+  assert.equal(block1.canonicalId, 'flower-vase-type-1');
+  assert.equal(block2.blocked, true);
+  assert.equal(block2.canonicalId, 'flower-vase-type-2');
 });

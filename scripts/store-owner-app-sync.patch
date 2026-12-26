@@ -1,0 +1,67 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index 419b7ab..7b62123 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -246,7 +246,7 @@ export default function App() {
+   const activeNotifications = isDemo ? demoState.notifications : matchedLiveStore ? notifications : [];
+ 
+   const productsWithStock: ProductWithStock[] = useMemo(() => {
+-    const invMap = new Map(activeInventory.map((i) => [i.productId, i]));
++    const invMap = new Map(activeInventory.map((i) => [i.docId ?? i.productId, i]));
+     return catalog.map((p) => {
+       const inv = invMap.get(p.id);
+       return {
+diff --git a/src/services/adminContract.ts b/src/services/adminContract.ts
+index d05bf26..ce90010 100644
+--- a/src/services/adminContract.ts
++++ b/src/services/adminContract.ts
+@@ -46,7 +46,7 @@ export async function adminConfirmSupply(params: {
+         : { currentStock: 0, totalSupplied: 0, totalSold: 0, totalDamaged: 0 };
+ 
+       if ((await tx.get(txRef)).exists()) {
+-        throw new Error('Duplicate supply transaction prevented.');
++        return;
+       }
+ 
+       const nextInvStock = (invData.currentStock as number) + params.quantity;
+@@ -61,7 +61,7 @@ export async function adminConfirmSupply(params: {
+         totalSold: invData.totalSold as number,
+         totalDamaged: invData.totalDamaged as number,
+         updatedAt: serverTimestamp(),
+-      });
++      }, { merge: true });
+ 
+       tx.update(storeRef, {
+         totalStock: (storeData.totalStock as number) + params.quantity,
+diff --git a/src/services/storeService.ts b/src/services/storeService.ts
+index 94c5e41..ceba83e 100644
+--- a/src/services/storeService.ts
++++ b/src/services/storeService.ts
+@@ -251,12 +251,13 @@ export function subscribeStoreData(
+   const invPath = `stores/${storeId}/inventory`;
+   unsubs.push(
+     onSnapshot(
+-      query(collection(db, invPath), where('storeId', '==', storeId), limit(30)),
++      query(collection(db, invPath), where('storeId', '==', storeId), limit(200)),
+       (snap) => {
+         const items: StoreInventoryItem[] = snap.docs.map((d) => {
+           const data = d.data();
+           return {
+-            productId: String(data.productId ?? d.id),
++            docId: d.id,
++            productId: d.id,
+             storeId: String(data.storeId ?? storeId),
+             currentStock: Number(data.currentStock ?? 0),
+             totalSupplied: Number(data.totalSupplied ?? 0),
+diff --git a/src/types/models.ts b/src/types/models.ts
+index 29334db..481eede 100644
+--- a/src/types/models.ts
++++ b/src/types/models.ts
+@@ -44,6 +44,7 @@ export interface StoreAccount {
+ }
+ 
+ export interface StoreInventoryItem {
++  docId?: string;
+   productId: string;
+   storeId: string;
+   currentStock: number;

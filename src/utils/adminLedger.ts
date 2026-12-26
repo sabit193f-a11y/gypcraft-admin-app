@@ -22,6 +22,45 @@ export function resolveCanonicalProductId(productId: string): string {
   return getLegacyCanonicalId(trimmed) ?? trimmed;
 }
 
+/**
+ * Looks up a store inventory record strictly by authoritative Firestore document ID
+ * when `docId` is present, falling back to `productId` only for legacy objects without `docId`.
+ * Prevents a corrupted embedded `productId` field from hiding or hijacking another product's stock.
+ */
+export function findInventoryByProductId(
+  items: readonly StoreInventoryItem[],
+  productId: string
+): StoreInventoryItem | null {
+  const target = productId.trim();
+  if (!target) return null;
+  for (const inv of items) {
+    const key = (inv.docId ?? inv.productId).trim();
+    if (key === target) return inv;
+  }
+  return null;
+}
+
+/**
+ * Prevents new supplies from being written to deprecated legacy alias IDs
+ * (such as `flowre-vase-type-1` / `flowre-vase-type-2`).
+ */
+export function checkLegacySupplyBlock(productId: string): {
+  blocked: boolean;
+  canonicalId: string | null;
+  reason?: string;
+} {
+  const trimmed = productId.trim();
+  const canonicalId = getLegacyCanonicalId(trimmed);
+  if (!canonicalId) {
+    return { blocked: false, canonicalId: null };
+  }
+  return {
+    blocked: true,
+    canonicalId,
+    reason: `Supply blocked for deprecated legacy ID "${trimmed}". Select canonical ID "${canonicalId}" instead.`,
+  };
+}
+
 export function formatBDT(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
   return `৳${safe.toLocaleString('en-US')}`;

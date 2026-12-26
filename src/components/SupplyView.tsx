@@ -11,6 +11,8 @@ import type {
 } from '../types/models';
 import {
   auditCatalogAndInventoryIds,
+  checkLegacySupplyBlock,
+  findInventoryByProductId,
   formatBDT,
   formatDateTime,
   generateIdempotencyKey,
@@ -81,7 +83,7 @@ export function SupplyView({
   const selectedStoreInv = useMemo(() => {
     if (!activeStoreId || !activeProductId) return null;
     const list = inventoriesByStore[activeStoreId] ?? [];
-    return list.find((inv) => inv.productId === activeProductId) ?? null;
+    return findInventoryByProductId(list, activeProductId);
   }, [inventoriesByStore, activeStoreId, activeProductId]);
 
   const selectedLegacyTarget = useMemo(
@@ -92,7 +94,7 @@ export function SupplyView({
   const selectedCanonicalInv = useMemo(() => {
     if (!activeStoreId || !selectedLegacyTarget) return null;
     const list = inventoriesByStore[activeStoreId] ?? [];
-    return list.find((inv) => inv.productId === selectedLegacyTarget || inv.docId === selectedLegacyTarget) ?? null;
+    return findInventoryByProductId(list, selectedLegacyTarget);
   }, [inventoriesByStore, activeStoreId, selectedLegacyTarget]);
 
   const supplyHistory = useMemo(
@@ -172,6 +174,11 @@ export function SupplyView({
     }
     if (!selectedProduct) {
       onToast('error', 'Select a product first.');
+      return;
+    }
+    const legacyBlock = checkLegacySupplyBlock(selectedProduct.id);
+    if (legacyBlock.blocked) {
+      onToast('error', legacyBlock.reason ?? 'Cannot supply to a deprecated legacy product ID.');
       return;
     }
     if (!Number.isInteger(qty) || qty <= 0 || qty > 100000) {
@@ -412,7 +419,7 @@ export function SupplyView({
           </label>
           <button
             type="submit"
-            disabled={busy || stores.length === 0 || products.length === 0}
+            disabled={busy || stores.length === 0 || products.length === 0 || selectedLegacyTarget !== null}
             className="inline-flex items-center justify-center gap-2 px-5 min-h-[42px] rounded-xl bg-[#1B4332] text-white text-sm font-semibold hover:bg-[#133024] disabled:opacity-55 whitespace-nowrap"
           >
             {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Truck className="w-4 h-4" />}
