@@ -21,7 +21,7 @@ export function SettingsView({ theme, onThemeChange, email, role, uid }: Setting
 
   const handlePinChange = async () => {
     setPinMessage('');
-    if (!/^\\d{6}$/.test(currentPin) || !/^\\d{6}$/.test(newPin) || !/^\\d{6}$/.test(confirmPin)) { setPinMessage('All PIN fields must contain 6 digits.'); return; }
+    if (!/^\d{6}$/.test(currentPin) || !/^\d{6}$/.test(newPin) || !/^\d{6}$/.test(confirmPin)) { setPinMessage('All PIN fields must contain 6 digits.'); return; }
     if (newPin !== confirmPin) { setPinMessage('New PINs do not match.'); return; }
     setPinBusy(true);
     try {
@@ -79,9 +79,9 @@ export function SettingsView({ theme, onThemeChange, email, role, uid }: Setting
         <div className="flex items-center gap-2"><ShieldCheck className="w-5 h-5 text-[#1B4332]" /><h2 className="text-base font-semibold text-[#1A241E]">App Lock & Security</h2></div>
         <p className="text-sm text-[#5A665F]">Your Admin App is protected by a 6-digit PIN on this device.</p>
         <div className="grid gap-3 sm:grid-cols-3">
-          <input aria-label="Current PIN" inputMode="numeric" maxLength={6} type="password" value={currentPin} onChange={e=>setCurrentPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="Current PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
-          <input aria-label="New PIN" inputMode="numeric" maxLength={6} type="password" value={newPin} onChange={e=>setNewPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="New 6-digit PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
-          <input aria-label="Confirm new PIN" inputMode="numeric" maxLength={6} type="password" value={confirmPin} onChange={e=>setConfirmPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="Confirm new PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
+          <input aria-label="Current PIN" inputMode="numeric" maxLength={6} type="password" value={currentPin} onChange={e=>setCurrentPin(e.target.value.replace(/\D/g,'').slice(0,6))} placeholder="Current PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
+          <input aria-label="New PIN" inputMode="numeric" maxLength={6} type="password" value={newPin} onChange={e=>setNewPin(e.target.value.replace(/\D/g,'').slice(0,6))} placeholder="New 6-digit PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
+          <input aria-label="Confirm new PIN" inputMode="numeric" maxLength={6} type="password" value={confirmPin} onChange={e=>setConfirmPin(e.target.value.replace(/\D/g,'').slice(0,6))} placeholder="Confirm new PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
         </div>
         {pinMessage && <p role="status" className="text-sm text-[#5A665F]">{pinMessage}</p>}
         <div className="flex flex-wrap gap-2">
