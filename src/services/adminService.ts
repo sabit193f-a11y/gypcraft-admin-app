@@ -284,6 +284,26 @@ export function subscribeStores(
   );
 }
 
+export function subscribeArchivedStores(
+  onData: (stores: StoreAccount[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, 'archivedStores'), limit(250));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const rows = snap.docs
+        .map((d) => ({ ...mapStoreDoc(d.id, d.data() as Record<string, unknown>), isArchived: true }))
+        .sort((a, b) => (b.disabledAt?.getTime() ?? 0) - (a.disabledAt?.getTime() ?? 0));
+      onData(rows);
+    },
+    (error) => {
+      console.error('Archived stores listener failed:', error);
+      onError(new Error('Could not load archived store accounts.'));
+    }
+  );
+}
+
 export function subscribeCatalog(
   onData: (products: CatalogProduct[]) => void,
   onError: (err: Error) => void
@@ -338,12 +358,13 @@ export function subscribeRevokedUsers(
 
 export async function fetchStoreSubData(store: StoreAccount): Promise<StoreSubData> {
   const sid = store.storeId;
+  const root = store.isArchived ? 'archivedStores' : 'stores';
   try {
     const [invSnap, txSnap, paySnap, orderSnap] = await Promise.all([
-      getDocs(query(collection(db, 'stores', sid, 'inventory'), where('storeId', '==', sid), limit(200))),
-      getDocs(query(collection(db, 'stores', sid, 'transactions'), where('storeId', '==', sid), limit(300))),
-      getDocs(query(collection(db, 'stores', sid, 'payments'), where('storeId', '==', sid), limit(200))),
-      getDocs(query(collection(db, 'stores', sid, 'restockOrders'), where('storeId', '==', sid), limit(100))),
+      getDocs(query(collection(db, root, sid, 'inventory'), where('storeId', '==', sid), limit(200))),
+      getDocs(query(collection(db, root, sid, 'transactions'), where('storeId', '==', sid), limit(300))),
+      getDocs(query(collection(db, root, sid, 'payments'), where('storeId', '==', sid), limit(200))),
+      getDocs(query(collection(db, root, sid, 'restockOrders'), where('storeId', '==', sid), limit(100))),
     ]);
 
     const inventory: StoreInventoryItem[] = invSnap.docs.map((d) => {
