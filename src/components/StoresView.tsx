@@ -331,7 +331,6 @@ export function StoresView({
                 <ShieldOff className="w-3.5 h-3.5" />
                 Disable
               </button>
-     </button>
             </div>}
           </div>
 
@@ -665,7 +664,7 @@ export function StoresView({
                 </tr>
               ) : (
                 filteredStores.map((st) => {
-                  const status = resolveStoreStatus(st, revokedMap);
+                  const status = resolveStoreStatus(st);
                   return (
                     <tr key={st.storeId} className="hover:bg-[#FAF7F2]/60">
                       <td className="py-3.5 px-5">
