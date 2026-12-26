@@ -643,13 +643,7 @@ const STORE_ARCHIVE_SUBCOLLECTIONS = [
  * originals. Re-running is safe if a previous run stopped midway.
  */
 export async function archiveOverdueDisabledStores(stores: StoreAccount[]): Promise<string[]> {
-  const cutoff = Date.now() - 10 * 24 * 60 * 60 * 1000;
-  const eligible = stores.filter(
-    (store) =>
-      store.accountStatus === 'disabled' &&
-      store.disabledAt instanceof Date &&
-      store.disabledAt.getTime() <= cutoff
-  );
+  const eligible = stores.filter((store) => store.accountStatus === 'disabled');
   const archived: string[] = [];
 
   for (const store of eligible) {
@@ -660,7 +654,7 @@ export async function archiveOverdueDisabledStores(stores: StoreAccount[]): Prom
     if (sourceData.accountStatus !== 'disabled') continue;
 
     const disabledAt = toOptionalDate(sourceData.disabledAt);
-    if (!disabledAt || disabledAt.getTime() > cutoff) continue;
+    if (!disabledAt) continue;
 
     const sourceCollections = await Promise.all(
       STORE_ARCHIVE_SUBCOLLECTIONS.map(async (name) => ({
@@ -712,13 +706,22 @@ export async function archiveOverdueDisabledStores(stores: StoreAccount[]): Prom
       verifiedCounts[name] = copied.size;
     }
 
+    // Re-check status immediately before completing the move. If an admin re-enabled
+    // the store while copying, keep the original data and do not publish a stale archive.
+    const latestSource = await getDoc(sourceRef);
+    if (!latestSource.exists() || latestSource.data().accountStatus !== 'disabled') {
+      await updateDoc(archiveRef, { archiveStatus: 'cancelled' });
+      continue;
+    }
+
     await updateDoc(archiveRef, {
       archiveStatus: 'complete',
       archivedAt: serverTimestamp(),
       archiveDocumentCounts: verifiedCounts,
     });
 
-    // Only delete source data after the full archive has been verified.
+    // Only delete source data after the full archive has been verified. The Store Owner
+    // App will then load the archived disabled account from /archivedStores/{storeId}.
     for (const { name, snapshot } of sourceCollections) {
       for (let offset = 0; offset < snapshot.docs.length; offset += 400) {
         const batch = writeBatch(db);
@@ -733,6 +736,50 @@ export async function archiveOverdueDisabledStores(stores: StoreAccount[]): Prom
   }
 
   return archived;
+}
+
+/**
+ * Permanently removes an archived store's Firestore records.
+ * A revokedUsers tombstone is intentionally retained so the old Firebase Auth
+ * session cannot recreate a fresh store document after deletion.
+ */
+export async function permanentlyDeleteArchivedStore(params: {
+  storeId: string;
+  adminUid: string;
+}): Promise<void> {
+  if (!FIRESTORE_ID_REGEX.test(params.storeId)) {
+    throw new Error('Invalid store ID.');
+  }
+
+  const archiveRef = doc(db, 'archivedStores', params.storeId);
+  const archiveSnap = await getDoc(archiveRef);
+  if (!archiveSnap.exists() || archiveSnap.data().archiveStatus !== 'complete') {
+    throw new Error('Only a fully archived store can be permanently deleted.');
+  }
+
+  try {
+    // Keep a deletion marker so the Store Owner App cannot recreate this account.
+    await setDoc(doc(db, 'revokedUsers', params.storeId), {
+      uid: params.storeId,
+      reason: 'deleted',
+      revokedBy: params.adminUid,
+      revokedAt: serverTimestamp(),
+    });
+
+    for (const root of ['stores', 'archivedStores'] as const) {
+      for (const name of STORE_ARCHIVE_SUBCOLLECTIONS) {
+        const snapshot = await getDocs(collection(db, root, params.storeId, name));
+        for (let offset = 0; offset < snapshot.docs.length; offset += 400) {
+          const batch = writeBatch(db);
+          snapshot.docs.slice(offset, offset + 400).forEach((item) => batch.delete(item.ref));
+          await batch.commit();
+        }
+      }
+      await deleteDoc(doc(db, root, params.storeId));
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `archivedStores/${params.storeId}`);
+  }
 }
 
 export async function updateStorePaymentArrangement(params: {
