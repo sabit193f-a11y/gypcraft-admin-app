@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
-  Ban,
   CheckCircle2,
   Loader2,
   Search,
@@ -36,7 +35,6 @@ interface StoresViewProps {
   adminUid: string;
   stores: StoreAccount[];
   products: CatalogProduct[];
-  revokedMap: Record<string, RevokedUser>;
   onToast: (kind: 'success' | 'error' | 'info', text: string) => void;
   onRefreshLedger: () => void;
   onQuickSupply: (storeId: string) => void;
@@ -46,20 +44,17 @@ interface StoresViewProps {
 const STATUS_LABEL: Record<StoreAccountStatus, string> = {
   active: 'Active',
   disabled: 'Disabled',
-  blacklisted: 'Blacklisted',
 };
 
 const STATUS_TEXT_COLOR: Record<StoreAccountStatus, string> = {
   active: 'text-[#1B4332]',
   disabled: 'text-[#9A6700]',
-  blacklisted: 'text-[#B42318]',
 };
 
 export function StoresView({
   adminUid,
   stores,
   products,
-  revokedMap,
   onToast,
   onRefreshLedger,
   onQuickSupply,
@@ -97,7 +92,7 @@ export function StoresView({
   const filteredStores = useMemo(() => {
     const q = search.trim().toLowerCase();
     return stores.filter((st) => {
-      const status = resolveStoreStatus(st, revokedMap);
+      const status = resolveStoreStatus(st);
       if (statusFilter !== 'all' && status !== statusFilter) return false;
       if (!q) return true;
       return (
@@ -107,7 +102,7 @@ export function StoresView({
         st.phone.toLowerCase().includes(q)
       );
     });
-  }, [stores, revokedMap, search, statusFilter]);
+  }, [stores, search, statusFilter]);
 
   useEffect(() => {
     if (!selectedStore) {
@@ -197,7 +192,7 @@ export function StoresView({
   };
 
   if (selectedStore) {
-    const status = resolveStoreStatus(selectedStore, revokedMap);
+    const status = resolveStoreStatus(selectedStore);
     return (
       <div className="space-y-6 gc-page-in">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -331,15 +326,7 @@ export function StoresView({
                 <ShieldOff className="w-3.5 h-3.5" />
                 Disable
               </button>
-              <button
-                type="button"
-                disabled={busyAction || status === 'blacklisted'}
-                onClick={() => void handleStatusChange(selectedStore, 'blacklisted')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#F2C9C5] bg-[#FEF4F3] text-[#B42318] text-xs font-semibold hover:bg-[#FCE6E3] disabled:opacity-45"
-              >
-                <Ban className="w-3.5 h-3.5" />
-                Blacklist
-              </button>
+     </button>
             </div>
           </div>
 
@@ -631,7 +618,7 @@ export function StoresView({
           />
         </div>
         <div className="inline-flex items-center p-1 bg-[#F2ECE1] rounded-xl self-start">
-          {(['all', 'active', 'disabled', 'blacklisted'] as const).map((st) => (
+          {(['all', 'active', 'disabled'] as const).map((st) => (
             <button
               key={st}
               type="button"
