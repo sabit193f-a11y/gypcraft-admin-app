@@ -25,6 +25,7 @@ import { StoresView } from './components/StoresView';
 import { SupplyView } from './components/SupplyView';
 import { ToastStack } from './components/Toast';
 import {
+  archiveOverdueDisabledStores,
   fetchAggregatedLedger,
   fetchDirectSales,
   subscribeCatalog,
@@ -82,6 +83,7 @@ export default function App() {
   const [directSalesLoadingMore, setDirectSalesLoadingMore] = useState(false);
   const [directSalesCursor, setDirectSalesCursor] = useState<DirectSaleCursor | null>(null);
   const directSalesLoadedForUidRef = useRef<string | null>(null);
+  const archiveInFlightRef = useRef<Set<string>>(new Set());
   const [ledgerLoading, setLedgerLoading] = useState(false);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -161,6 +163,34 @@ export default function App() {
       unsubCatalog();
     };
   }, [adminMember, showToast]);
+
+  // Free-tier archive check: overdue disabled stores are archived when Admin App is open.
+  useEffect(() => {
+    if (!adminMember || stores.length === 0) return;
+    const cutoff = Date.now() - 10 * 24 * 60 * 60 * 1000;
+    const candidates = stores.filter(
+      (store) =>
+        store.accountStatus === 'disabled' &&
+        store.disabledAt instanceof Date &&
+        store.disabledAt.getTime() <= cutoff &&
+        !archiveInFlightRef.current.has(store.storeId)
+    );
+    if (candidates.length === 0) return;
+
+    candidates.forEach((store) => archiveInFlightRef.current.add(store.storeId));
+    void archiveOverdueDisabledStores(candidates)
+      .then((ids) => {
+        if (ids.length > 0) {
+          showToast('info', `${ids.length} disabled store(s) archived after 10 days.`);
+        }
+      })
+      .catch((err) => {
+        showToast('error', err instanceof Error ? err.message : 'Store archive failed. Original data was kept.');
+      })
+      .finally(() => {
+        candidates.forEach((store) => archiveInFlightRef.current.delete(store.storeId));
+      });
+  }, [adminMember, stores, showToast]);
 
   const loadDirectSales = useCallback(async () => {
     if (!adminMember) return;
