@@ -376,7 +376,7 @@ export function StoresView({
               <Send className="w-3.5 h-3.5" />
               Send Message
             </button>
-          </form>
+          </form>}
         </div>
 
         {/* Store Activity Sub-Tabs */}
