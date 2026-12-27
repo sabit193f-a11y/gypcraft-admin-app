@@ -1486,6 +1486,33 @@ export function subscribeCorrectionRequests(
   return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
 }
 
+export function subscribeRestockOrders(
+  stores: StoreAccount[],
+  onChange: (orders: RestockOrder[]) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  const rowsByStore = new Map<string, RestockOrder[]>();
+  const unsubscribers = stores.map((store) =>
+    onSnapshot(
+      query(
+        collection(db, 'stores', store.storeId, 'restockOrders'),
+        where('storeId', '==', store.storeId),
+        orderBy('createdAt', 'desc'),
+        limit(100),
+      ),
+      (snap) => {
+        rowsByStore.set(store.storeId, snap.docs.map((d) => ({
+          ...mapOrderDoc(d.id, d.data() as Record<string, unknown>),
+          storeName: store.storeName,
+        })));
+        onChange([...rowsByStore.values()].flat().sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()));
+      },
+      (error) => onError(error),
+    ),
+  );
+  return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
+}
+
 export async function fetchCorrectionRequests(stores: StoreAccount[]): Promise<CorrectionRequest[]> {
   const rows = await Promise.all(stores.map(async (store) => {
     const snap = await getDocs(collection(db, 'stores', store.storeId, 'correctionRequests'));
@@ -1527,10 +1554,22 @@ export async function reviewCorrectionRequest(params: {
   const note = params.note.trim().slice(0, 500);
   if (decision === 'rejected' && note.length < 3) throw new Error('Please add a short reason for rejecting this request.');
   const requestRef = doc(db, 'stores', request.storeId, 'correctionRequests', request.id);
+  const notificationRef = doc(db, 'stores', request.storeId, 'notifications', `notif_correction_${request.id}`);
   if (decision === 'rejected') {
-    await updateDoc(requestRef, {
+    const batch = writeBatch(db);
+    batch.update(requestRef, {
       status: 'rejected', reviewedAt: serverTimestamp(), reviewedBy: params.adminUid, reviewNote: note,
     });
+    batch.set(notificationRef, {
+      id: `notif_correction_${request.id}`,
+      storeId: request.storeId,
+      category: 'correction' as NotificationCategory,
+      title: 'Correction Request Rejected',
+      body: `Your ${request.transactionType} correction request was rejected. Note: ${note}`.slice(0, 500),
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
     return;
   }
 
@@ -1713,6 +1752,15 @@ export async function reviewCorrectionRequest(params: {
       tx.update(requestRef, {
         status: 'approved', reviewedAt: serverTimestamp(), reviewedBy: params.adminUid,
         reviewNote: note, correctionTransactionId: correctionId,
+      });
+      tx.set(notificationRef, {
+        id: `notif_correction_${request.id}`,
+        storeId: request.storeId,
+        category: 'correction' as NotificationCategory,
+        title: 'Correction Request Approved',
+        body: `Your ${request.transactionType} correction request was approved. The correction has been recorded in your ledger.`.slice(0, 500),
+        read: false,
+        createdAt: serverTimestamp(),
       });
     });
   } catch (err) {
