@@ -45,7 +45,7 @@ export function CorrectionApprovalsView({ requests, loading, onReview }: Props) 
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-3xl font-semibold text-[#1A241E]">Correction Requests</h1>
-          <p className="mt-1 text-xs sm:text-sm text-[#5A665F]">Review mistaken sale and damage entries from store owners.</p>
+          <p className="mt-1 text-xs sm:text-sm text-[#5A665F]">Review mistaken sale, damage, supply and payment entries from store owners.</p>
         </div>
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-900">{pendingCount} pending</div>
       </header>
