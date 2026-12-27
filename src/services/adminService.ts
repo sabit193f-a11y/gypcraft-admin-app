@@ -1582,7 +1582,7 @@ export async function reviewCorrectionRequest(params: {
       });
     });
   } catch (err) {
-    if (err instanceof Error && /no longer pending|missing|already exists|do not match|Invalid transaction|totals|already been settled/.test(err.message)) throw err;
+    if (err instanceof Error && /no longer pending|missing|already exists|do not match|Invalid transaction|totals|already been settled|later ledger activity|date is unavailable/.test(err.message)) throw err;
     handleFirestoreError(err, OperationType.WRITE, `stores/${request.storeId}/correctionRequests/${request.id}`);
   }
 }
