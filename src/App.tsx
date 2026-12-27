@@ -32,6 +32,7 @@ import { ToastStack } from './components/Toast';
 import {
   archiveDisabledStores,
   subscribeCorrectionRequests,
+  subscribeRestockOrders,
   fetchAggregatedLedger,
   fetchDirectSales,
   subscribeArchivedStores,
@@ -114,6 +115,8 @@ export default function App() {
   const [directSalesCursor, setDirectSalesCursor] = useState<DirectSaleCursor | null>(null);
   const directSalesLoadedForUidRef = useRef<string | null>(null);
   const archiveInFlightRef = useRef<Set<string>>(new Set());
+  const adminSessionStartedAtRef = useRef(Date.now());
+  const notifiedAdminEventsRef = useRef<Set<string>>(new Set());
   const [ledgerLoading, setLedgerLoading] = useState(false);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -213,6 +216,15 @@ export default function App() {
       stores,
       (rows) => {
         setCorrectionRequests(rows);
+        for (const request of rows) {
+          const eventKey = `correction:${request.storeId}:${request.id}`;
+          if (!notifiedAdminEventsRef.current.has(eventKey)) {
+            notifiedAdminEventsRef.current.add(eventKey);
+            if (request.createdAt.getTime() >= adminSessionStartedAtRef.current) {
+              showToast('info', `New correction request from ${request.storeName}.`);
+            }
+          }
+        }
         if (!receivedInitialSnapshot) {
           receivedInitialSnapshot = true;
           setCorrectionLoading(false);
@@ -222,6 +234,30 @@ export default function App() {
         setCorrectionLoading(false);
         showToast('error', err.message || 'Could not load correction requests.');
       },
+    );
+    return unsubscribe;
+  }, [adminMember?.uid, stores, showToast]);
+
+  useEffect(() => {
+    if (!adminMember || stores.length === 0) {
+      setRestockOrders([]);
+      return;
+    }
+    const unsubscribe = subscribeRestockOrders(
+      stores,
+      (rows) => {
+        setRestockOrders(rows);
+        for (const order of rows) {
+          const eventKey = `restock:${order.storeId}:${order.id}`;
+          if (!notifiedAdminEventsRef.current.has(eventKey)) {
+            notifiedAdminEventsRef.current.add(eventKey);
+            if (order.createdAt.getTime() >= adminSessionStartedAtRef.current) {
+              showToast('info', `New restock order from ${order.storeName}.`);
+            }
+          }
+        }
+      },
+      (err) => showToast('error', err.message || 'Could not load restock orders.'),
     );
     return unsubscribe;
   }, [adminMember?.uid, stores, showToast]);
