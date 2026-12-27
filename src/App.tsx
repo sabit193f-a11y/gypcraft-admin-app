@@ -185,7 +185,18 @@ export default function App() {
     }
 
     const unsubStores = subscribeStores(
-      (rows) => setStores(rows),
+      (rows) => {
+        setStores(rows);
+        for (const store of rows) {
+          const eventKey = `store:${store.storeId}`;
+          if (!notifiedAdminEventsRef.current.has(eventKey)) {
+            notifiedAdminEventsRef.current.add(eventKey);
+            if ((store.createdAt?.getTime() ?? 0) >= adminSessionStartedAtRef.current) {
+              showToast('info', `New store registered: ${store.storeName}.`);
+            }
+          }
+        }
+      },
       (err) => showToast('error', err.message)
     );
     const unsubArchivedStores = subscribeArchivedStores(
