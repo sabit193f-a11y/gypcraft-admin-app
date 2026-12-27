@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   Banknote,
+  ClipboardCheck,
   BarChart3,
   LayoutDashboard,
   Loader2,
@@ -18,6 +19,7 @@ import { AdminAuthScreen } from './components/AdminAuthScreen';
 import { AdminPinGate } from './components/AdminPinGate';
 import { BrandLogo } from './components/BrandLogo';
 import { DirectSalesView } from './components/DirectSalesView';
+import { CorrectionApprovalsView } from './components/CorrectionApprovalsView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OverviewView } from './components/OverviewView';
 import { PaymentsView } from './components/PaymentsView';
@@ -29,12 +31,14 @@ import { SettingsView } from './components/SettingsView';
 import { ToastStack } from './components/Toast';
 import {
   archiveDisabledStores,
+  fetchCorrectionRequests,
   fetchAggregatedLedger,
   fetchDirectSales,
   subscribeArchivedStores,
   subscribeCatalog,
   subscribeStores,
   verifyAdminAccess,
+  reviewCorrectionRequest,
   type DirectSaleCursor,
 } from './services/adminService';
 import { auth, testConnection } from './services/firebase';
@@ -42,6 +46,7 @@ import type {
   AdminMember,
   AdminTab,
   CatalogProduct,
+  CorrectionRequest,
   DirectSale,
   RestockOrder,
   StoreAccount,
@@ -58,6 +63,7 @@ const NAV_ITEMS: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[]
   { id: 'products', label: 'Products', icon: Package },
   { id: 'supply', label: 'Supply', icon: Truck },
   { id: 'payments', label: 'Payments', icon: Banknote },
+  { id: 'corrections', label: 'Correction Requests', icon: ClipboardCheck },
   { id: 'direct-sales', label: 'Direct Sales', icon: ShoppingBag },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -97,6 +103,8 @@ export default function App() {
   const [transactions, setTransactions] = useState<StoreTransaction[]>([]);
   const [payments, setPayments] = useState<StorePayment[]>([]);
   const [restockOrders, setRestockOrders] = useState<RestockOrder[]>([]);
+  const [correctionRequests, setCorrectionRequests] = useState<CorrectionRequest[]>([]);
+  const [correctionLoading, setCorrectionLoading] = useState(false);
   const [inventoriesByStore, setInventoriesByStore] = useState<Record<string, StoreInventoryItem[]>>({});
   const [directSales, setDirectSales] = useState<DirectSale[]>([]);
   const [directRulesMissing, setDirectRulesMissing] = useState(false);
@@ -163,6 +171,7 @@ export default function App() {
       setTransactions([]);
       setPayments([]);
       setRestockOrders([]);
+      setCorrectionRequests([]);
       setInventoriesByStore({});
       setDirectSales([]);
       setDirectSalesHasMore(false);
@@ -191,6 +200,16 @@ export default function App() {
       unsubCatalog();
     };
   }, [adminMember, showToast]);
+
+  useEffect(() => {
+    if (!adminMember || stores.length === 0) { setCorrectionRequests([]); return; }
+    let cancelled = false;
+    setCorrectionLoading(true);
+    void fetchCorrectionRequests(stores).then((rows) => { if (!cancelled) setCorrectionRequests(rows); })
+      .catch((err) => { if (!cancelled) showToast('error', err instanceof Error ? err.message : 'Could not load correction requests.'); })
+      .finally(() => { if (!cancelled) setCorrectionLoading(false); });
+    return () => { cancelled = true; };
+  }, [adminMember?.uid, stores, showToast]);
 
   // Move disabled stores into Archive as soon as their status update reaches the live listener.
   useEffect(() => {
@@ -553,6 +572,21 @@ export default function App() {
                 preselectedStoreId={preselectedStoreId}
                 onToast={showToast}
                 onRefreshLedger={() => void refreshLedger()}
+              />
+            )}
+
+            {activeTab === 'corrections' && (
+              <CorrectionApprovalsView
+                requests={correctionRequests}
+                stores={stores}
+                loading={correctionLoading}
+                onReview={async (request, decision, note) => {
+                  await reviewCorrectionRequest({ adminUid: user.uid, request, decision, note });
+                  const refreshed = await fetchCorrectionRequests(stores);
+                  setCorrectionRequests(refreshed);
+                  await refreshLedger();
+                  showToast('success', decision === 'approved' ? 'Correction approved and ledger updated.' : 'Correction request rejected.');
+                }}
               />
             )}
 
