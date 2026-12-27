@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { AlertCircle, Delete, Lock, LogOut, ShieldCheck } from 'lucide-react';
-import { clearAdminPin, readAdminPin, saveAdminPin, verifyAdminPin } from '../utils/adminPin';
+import { clearAdminPin, isAdminPinLockEnabled, readAdminPin, saveAdminPin, verifyAdminPin } from '../utils/adminPin';
 
 const MAX_ATTEMPTS = 5;
 const LOCK_SECONDS = 30;
@@ -13,6 +13,7 @@ interface AdminPinGateProps {
 
 export function AdminPinGate({ uid, onSignOut, children }: AdminPinGateProps) {
   const [ready, setReady] = useState(false);
+  const [lockEnabled, setLockEnabled] = useState(true);
   const [unlocked, setUnlocked] = useState(false);
   const [digits, setDigits] = useState('');
   const [confirmDigits, setConfirmDigits] = useState('');
@@ -23,18 +24,35 @@ export function AdminPinGate({ uid, onSignOut, children }: AdminPinGateProps) {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    setReady(false);
-    setUnlocked(false);
-    const exists = Boolean(readAdminPin(uid));
-    setStep(exists ? 'enter' : 'create');
-    setReady(true);
+    const syncLockSetting = () => {
+      const enabled = isAdminPinLockEnabled(uid);
+      setLockEnabled(enabled);
+      if (!enabled) {
+        setUnlocked(true);
+        setDigits('');
+        setError('');
+      } else {
+        setUnlocked(false);
+        setStep(readAdminPin(uid) ? 'enter' : 'create');
+      }
+      setReady(true);
+    };
+    syncLockSetting();
+    window.addEventListener('gypcraft-admin-lock-setting-changed', syncLockSetting);
+    return () => window.removeEventListener('gypcraft-admin-lock-setting-changed', syncLockSetting);
   }, [uid]);
 
   useEffect(() => {
-    const lock = () => { setUnlocked(false); setDigits(''); setError(''); setStep('enter'); };
+    const lock = () => {
+      if (!isAdminPinLockEnabled(uid)) return;
+      setUnlocked(false);
+      setDigits('');
+      setError('');
+      setStep('enter');
+    };
     window.addEventListener('gypcraft-admin-lock', lock);
     return () => window.removeEventListener('gypcraft-admin-lock', lock);
-  }, []);
+  }, [uid]);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -94,13 +112,13 @@ export function AdminPinGate({ uid, onSignOut, children }: AdminPinGateProps) {
 
   const title = step === 'create' ? 'Create Admin PIN' : step === 'confirm' ? 'Confirm your PIN' : 'Enter Admin PIN';
   const subtitle = step === 'create'
-    ? 'Set a 6-digit PIN to lock this Admin App.'
+    ? 'Set a 6-digit PIN to enable App Lock.'
     : step === 'confirm'
       ? 'Enter the same 6 digits again.'
-      : 'Unlock GypCraft Admin to continue.';
+      : 'Enter your PIN to unlock.';
 
   if (!ready) return null;
-  if (unlocked) return <>{children}</>;
+  if (!lockEnabled || unlocked) return <>{children}</>;
   return (
     <div className="fixed inset-0 z-[100] bg-[#FAF7F2] flex items-center justify-center p-4">
       <section className="w-full max-w-sm rounded-2xl border border-[#E5DDD0] bg-white p-6 text-center shadow-xl space-y-5">
