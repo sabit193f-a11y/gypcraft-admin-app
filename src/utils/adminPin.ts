@@ -50,7 +50,7 @@ export async function saveAdminPin(uid: string, pin: string): Promise<void> {
 export async function verifyAdminPin(uid: string, pin: string): Promise<boolean> {
   const record = readAdminPin(uid);
   if (!record || !/^\\d{6}$/.test(pin)) return false;
-  const candidate = await hashAdminPin(uid, pin);
+  const candidate = await hashAdminPin(pin, record.salt);
   return candidate === record.hash;
 }
 
