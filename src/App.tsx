@@ -578,7 +578,6 @@ export default function App() {
             {activeTab === 'corrections' && (
               <CorrectionApprovalsView
                 requests={correctionRequests}
-                stores={stores}
                 loading={correctionLoading}
                 onReview={async (request, decision, note) => {
                   await reviewCorrectionRequest({ adminUid: user.uid, request, decision, note });
