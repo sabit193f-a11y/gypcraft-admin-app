@@ -174,8 +174,6 @@ async function sendFcm(env, token, title, body, tag, link) {
   const notification = {
     title: String(title).slice(0, 100),
     body: String(body).slice(0, 300),
-    icon: "/pwa-192x192.png",
-    badge: "/pwa-192x192.png",
     tag: String(tag || "gypcraft-update").slice(0, 100),
   };
   const message = {
@@ -366,9 +364,13 @@ async function handle(request, env) {
       eventType + "-" + eventId
     );
     if (delivered > 0) {
-      await env.ADMIN_PUSH_TOKENS.put(dedupeKey, "1", {
-        expirationTtl: 2592000,
-      });
+      if (eventType === "registration") {
+        await env.ADMIN_PUSH_TOKENS.put(dedupeKey, "1");
+      } else {
+        await env.ADMIN_PUSH_TOKENS.put(dedupeKey, "1", {
+          expirationTtl: 2592000,
+        });
+      }
     }
     return json({ ok: true, delivered });
   }
