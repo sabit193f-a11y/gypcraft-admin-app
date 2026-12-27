@@ -1444,6 +1444,7 @@ export async function fetchCorrectionRequests(stores: StoreAccount[]): Promise<C
     const snap = await getDocs(collection(db, 'stores', store.storeId, 'correctionRequests'));
     return snap.docs.map((d) => {
       const data = d.data() as Record<string, unknown>;
+      const status: CorrectionRequest['status'] = data.status === 'approved' ? 'approved' : data.status === 'rejected' ? 'rejected' : 'pending';
       return {
         id: d.id,
         storeId: String(data.storeId ?? store.storeId),
@@ -1457,7 +1458,7 @@ export async function fetchCorrectionRequests(stores: StoreAccount[]): Promise<C
         dueDelta: num(data.dueDelta),
         advanceUsed: num(data.advanceUsed),
         reason: String(data.reason ?? ''),
-        status: data.status === 'approved' || data.status === 'rejected' ? data.status : 'pending',
+        status,
         createdAt: toDate(data.createdAt),
         reviewedAt: toOptionalDate(data.reviewedAt),
         reviewedBy: String(data.reviewedBy ?? ''),
@@ -1492,6 +1493,22 @@ export async function reviewCorrectionRequest(params: {
   const correctionId = `correction_${request.id}`;
   const correctionRef = doc(db, 'stores', request.storeId, 'transactions', correctionId);
   try {
+    let salePreflightUpdatedAt: Timestamp | null = null;
+    if (request.transactionType === 'sale') {
+      const [preflightOriginal, preflightStore] = await Promise.all([getDoc(originalRef), getDoc(storeRef)]);
+      if (!preflightOriginal.exists() || !preflightStore.exists()) throw new Error('Original sale or store record is missing.');
+      const originalCreatedAt = preflightOriginal.data().createdAt;
+      if (!(originalCreatedAt instanceof Timestamp)) throw new Error('Original sale date is unavailable. Admin must reconcile this request manually.');
+      const [laterTransactions, laterPayments] = await Promise.all([
+        getDocs(query(collection(db, 'stores', request.storeId, 'transactions'), where('createdAt', '>=', originalCreatedAt), limit(200))),
+        getDocs(query(collection(db, 'stores', request.storeId, 'payments'), where('createdAt', '>=', originalCreatedAt), limit(200))),
+      ]);
+      const hasLaterActivity = laterTransactions.docs.some((entry) => entry.id !== request.transactionId) || laterPayments.size > 0;
+      if (hasLaterActivity) throw new Error('This sale has later ledger activity. Admin must reconcile the balance manually before approving.');
+      const updatedAt = preflightStore.data().updatedAt;
+      salePreflightUpdatedAt = updatedAt instanceof Timestamp ? updatedAt : null;
+      if (!salePreflightUpdatedAt) throw new Error('Store ledger timestamp is unavailable. Please retry.');
+    }
     await runTransaction(db, async (tx) => {
       const [requestSnap, originalSnap, storeSnap, inventorySnap, correctionSnap] = await Promise.all([
         tx.get(requestRef), tx.get(originalRef), tx.get(storeRef), tx.get(inventoryRef), tx.get(correctionRef),
@@ -1509,33 +1526,13 @@ export async function reviewCorrectionRequest(params: {
       if (original.storeId !== request.storeId || original.type !== request.transactionType || original.productId !== request.productId || qty !== request.quantity) {
         throw new Error('Request details do not match the original transaction.');
       }
-      if (!Number.isInteger(qty) || qty <= 0 || Number(inventory.currentStock ?? 0) < 0) throw new Error('Invalid transaction or inventory values.');
       if (request.transactionType === 'sale') {
-        const originalCreatedAt = original.createdAt;
-        if (!(originalCreatedAt instanceof Timestamp)) {
-          throw new Error('Original sale date is unavailable. Admin must reconcile this request manually.');
-        }
-        const txHistoryQuery = query(
-          collection(db, 'stores', request.storeId, 'transactions'),
-          where('createdAt', '>=', originalCreatedAt),
-          limit(200)
-        );
-        const paymentHistoryQuery = query(
-          collection(db, 'stores', request.storeId, 'payments'),
-          where('createdAt', '>=', originalCreatedAt),
-          limit(200)
-        );
-        const [laterTransactions, laterPayments] = await Promise.all([
-          tx.get(txHistoryQuery),
-          tx.get(paymentHistoryQuery),
-        ]);
-        const hasLaterActivity =
-          laterTransactions.docs.some((entry) => entry.id !== request.transactionId) ||
-          laterPayments.size > 0;
-        if (hasLaterActivity) {
-          throw new Error('This sale has later ledger activity. Admin must reconcile the balance manually before approving.');
+        const currentUpdatedAt = store.updatedAt;
+        if (!(currentUpdatedAt instanceof Timestamp) || !salePreflightUpdatedAt || currentUpdatedAt.toMillis() !== salePreflightUpdatedAt.toMillis()) {
+          throw new Error('Store ledger changed while this request was being checked. Refresh and review again.');
         }
       }
+      if (!Number.isInteger(qty) || qty <= 0 || Number(inventory.currentStock ?? 0) < 0) throw new Error('Invalid transaction or inventory values.');
       const currentStock = num(inventory.currentStock);
       const nextStock = currentStock + qty;
       const nextInventory = { currentStock: nextStock, updatedAt: serverTimestamp() };
@@ -1582,7 +1579,7 @@ export async function reviewCorrectionRequest(params: {
       });
     });
   } catch (err) {
-    if (err instanceof Error && /no longer pending|missing|already exists|do not match|Invalid transaction|totals|already been settled|later ledger activity|date is unavailable/.test(err.message)) throw err;
+    if (err instanceof Error && /no longer pending|missing|already exists|do not match|Invalid transaction|totals|already been settled|later ledger activity|date is unavailable|ledger changed|timestamp is unavailable|Original sale or store/.test(err.message)) throw err;
     handleFirestoreError(err, OperationType.WRITE, `stores/${request.storeId}/correctionRequests/${request.id}`);
   }
 }
