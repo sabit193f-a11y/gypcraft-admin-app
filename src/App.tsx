@@ -31,7 +31,7 @@ import { SettingsView } from './components/SettingsView';
 import { ToastStack } from './components/Toast';
 import {
   archiveDisabledStores,
-  fetchCorrectionRequests,
+  subscribeCorrectionRequests,
   fetchAggregatedLedger,
   fetchDirectSales,
   subscribeArchivedStores,
@@ -202,13 +202,28 @@ export default function App() {
   }, [adminMember, showToast]);
 
   useEffect(() => {
-    if (!adminMember || stores.length === 0) { setCorrectionRequests([]); return; }
-    let cancelled = false;
+    if (!adminMember || stores.length === 0) {
+      setCorrectionRequests([]);
+      setCorrectionLoading(false);
+      return;
+    }
     setCorrectionLoading(true);
-    void fetchCorrectionRequests(stores).then((rows) => { if (!cancelled) setCorrectionRequests(rows); })
-      .catch((err) => { if (!cancelled) showToast('error', err instanceof Error ? err.message : 'Could not load correction requests.'); })
-      .finally(() => { if (!cancelled) setCorrectionLoading(false); });
-    return () => { cancelled = true; };
+    let receivedInitialSnapshot = false;
+    const unsubscribe = subscribeCorrectionRequests(
+      stores,
+      (rows) => {
+        setCorrectionRequests(rows);
+        if (!receivedInitialSnapshot) {
+          receivedInitialSnapshot = true;
+          setCorrectionLoading(false);
+        }
+      },
+      (err) => {
+        setCorrectionLoading(false);
+        showToast('error', err.message || 'Could not load correction requests.');
+      },
+    );
+    return unsubscribe;
   }, [adminMember?.uid, stores, showToast]);
 
   // Move disabled stores into Archive as soon as their status update reaches the live listener.
