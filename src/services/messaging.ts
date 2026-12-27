@@ -2,6 +2,7 @@ import { getMessaging, getToken, isSupported } from 'firebase/messaging';
 import { auth, firebaseApp } from './firebase';
 
 const PUSH_WORKER_URL = 'https://gypcraft-push.sabit-193f.workers.dev';
+const FIREBASE_VAPID_PUBLIC_KEY = 'BA_t_4uBUofx79-xpD4QQQxQHL7oSFS8pJ6c3tx540ccnGFwmu0liQW1P2z8MN759bp2msIGpl3Dr1ehRUFc7R4';
 
 async function getFcmServiceWorker(): Promise<ServiceWorkerRegistration> {
   if (!('serviceWorker' in navigator)) {
@@ -41,7 +42,7 @@ export async function enableAdminPushAlerts(): Promise<string> {
     throw new Error('Background push is not supported in this browser. On iPhone, install the app from Safari Home Screen first.');
   }
 
-  const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY;
+  const vapidKey = FIREBASE_VAPID_PUBLIC_KEY;
   if (!vapidKey) {
     throw new Error('Add the Firebase Web Push VAPID key to the Admin App environment first.');
   }
