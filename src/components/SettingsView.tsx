@@ -30,7 +30,7 @@ export function SettingsView({ theme, onThemeChange, email, role, uid, stores, a
 
   const handlePinChange = async () => {
     setPinMessage('');
-    if (!/^\\d{6}$/.test(currentPin) || !/^\\d{6}$/.test(newPin) || !/^\\d{6}$/.test(confirmPin)) { setPinMessage('All PIN fields must contain 6 digits.'); return; }
+    if (!/^\d{6}$/.test(currentPin) || !/^\d{6}$/.test(newPin) || !/^\d{6}$/.test(confirmPin)) { setPinMessage('All PIN fields must contain 6 digits.'); return; }
     if (newPin !== confirmPin) { setPinMessage('New PINs do not match.'); return; }
     setPinBusy(true);
     try {
@@ -46,7 +46,7 @@ export function SettingsView({ theme, onThemeChange, email, role, uid, stores, a
     setPinBusy(true);
     try {
       if (lockEnabled) {
-        if (!/^\\d{6}$/.test(currentPin) || !(await verifyAdminPin(uid, currentPin))) {
+        if (!/^\d{6}$/.test(currentPin) || !(await verifyAdminPin(uid, currentPin))) {
           setPinMessage('Enter your correct 6-digit PIN to disable App Lock.');
           return;
         }
@@ -91,12 +91,12 @@ export function SettingsView({ theme, onThemeChange, email, role, uid, stores, a
             {lockEnabled ? 'Disable App Lock' : 'Enable App Lock'}
           </button>
         </div>
-        <input aria-label="Current PIN" inputMode="numeric" maxLength={6} type="password" value={currentPin} onChange={e=>setCurrentPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="Current PIN" className="w-full rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
+        <input aria-label="Current PIN" inputMode="numeric" maxLength={6} type="password" value={currentPin} onChange={e=>setCurrentPin(e.target.value.replace(/\D/g,'').slice(0,6))} placeholder="Current PIN" className="w-full rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
         <div className="border-t border-[#EFEAE0] pt-4 space-y-3">
           <h3 className="text-sm font-semibold text-[#1A241E]">Change PIN</h3>
           <div className="grid gap-3 sm:grid-cols-2">
-            <input aria-label="New PIN" inputMode="numeric" maxLength={6} type="password" value={newPin} onChange={e=>setNewPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="New 6-digit PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
-            <input aria-label="Confirm new PIN" inputMode="numeric" maxLength={6} type="password" value={confirmPin} onChange={e=>setConfirmPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="Confirm new PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
+            <input aria-label="New PIN" inputMode="numeric" maxLength={6} type="password" value={newPin} onChange={e=>setNewPin(e.target.value.replace(/\D/g,'').slice(0,6))} placeholder="New 6-digit PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
+            <input aria-label="Confirm new PIN" inputMode="numeric" maxLength={6} type="password" value={confirmPin} onChange={e=>setConfirmPin(e.target.value.replace(/\D/g,'').slice(0,6))} placeholder="Confirm new PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
           </div>
           <button type="button" disabled={pinBusy} onClick={()=>void handlePinChange()} className="rounded-xl bg-[#1B4332] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"><KeyRound className="inline w-4 h-4 mr-2"/>{pinBusy?'Updating…':'Change PIN'}</button>
         </div>
