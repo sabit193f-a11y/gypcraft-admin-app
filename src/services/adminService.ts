@@ -52,7 +52,32 @@ import {
   validateDirectSaleInput,
   validateSupplyInput,
 } from '../utils/adminLedger';
-import { db, handleFirestoreError, isPermissionDeniedError, OperationType, storage } from './firebase';
+import { auth, db, handleFirestoreError, isPermissionDeniedError, OperationType, storage } from './firebase';
+
+const PUSH_WORKER_URL = 'https://gypcraft-push.sabit-193f.workers.dev';
+
+async function sendStorePushNotification(storeId: string, notificationId: string): Promise<void> {
+  try {
+    const currentUser = auth.currentUser;
+    if (!currentUser) return;
+    const idToken = await currentUser.getIdToken();
+    const response = await fetch(`${PUSH_WORKER_URL}/admin/send-store`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ storeId, notificationId }),
+    });
+    if (!response.ok) {
+      const detail = await response.text();
+      console.warn('Background push was not delivered:', response.status, detail.slice(0, 250));
+    }
+  } catch (error) {
+    console.warn('Background push request failed; Firestore notification remains saved.', error);
+  }
+}
+
 
 function toDate(value: unknown): Date {
   if (value instanceof Timestamp) return value.toDate();
@@ -842,6 +867,7 @@ export async function updateStorePaymentArrangement(params: {
       createdAt: serverTimestamp(),
     });
     await batch.commit();
+    await sendStorePushNotification(params.storeId, params.notifId);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -888,7 +914,7 @@ export async function adminConfirmSupply(params: {
   const catalogRef = doc(db, 'catalog', fields.productId);
 
   try {
-    return await runTransaction(db, async (tx) => {
+    const result = await runTransaction(db, async (tx) => {
       const storeSnap = await tx.get(storeRef);
       if (!storeSnap.exists()) throw new Error('Store account not found.');
 
@@ -1005,6 +1031,8 @@ export async function adminConfirmSupply(params: {
         totalSupplied: nextInv.totalSupplied,
       };
     });
+    await sendStorePushNotification(fields.storeId, `notif_${fields.txId}`);
+    return result;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `stores/${fields.storeId}/transactions/${fields.txId}`);
   }
@@ -1029,7 +1057,7 @@ export async function adminConfirmPayment(params: {
   const notifRef = doc(db, 'stores', params.storeId, 'notifications', `notif_${params.paymentId}`);
 
   try {
-    return await runTransaction(db, async (tx) => {
+    const result = await runTransaction(db, async (tx) => {
       const storeSnap = await tx.get(storeRef);
       if (!storeSnap.exists()) throw new Error('Store account not found.');
       const dupSnap = await tx.get(payRef);
@@ -1101,6 +1129,8 @@ export async function adminConfirmPayment(params: {
         excessAdvance: calc.excessAdvance,
       };
     });
+    await sendStorePushNotification(params.storeId, `notif_${params.paymentId}`);
+    return result;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `stores/${params.storeId}/payments/${params.paymentId}`);
   }
@@ -1122,7 +1152,7 @@ export async function adminAdjustDue(params: {
   }
 
   try {
-    return await runTransaction(db, async (tx) => {
+    const result = await runTransaction(db, async (tx) => {
       const storeSnap = await tx.get(storeRef);
       if (!storeSnap.exists()) throw new Error('Store account not found.');
       if ((await tx.get(txRef)).exists()) {
@@ -1171,6 +1201,8 @@ export async function adminAdjustDue(params: {
 
       return { nextDue: calc.nextDue, appliedDelta: calc.appliedDelta };
     });
+    await sendStorePushNotification(params.storeId, `notif_${params.txId}`);
+    return result;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `stores/${params.storeId}/transactions/${params.txId}`);
   }
@@ -1203,6 +1235,7 @@ export async function updateRestockOrderStatus(params: {
       createdAt: serverTimestamp(),
     });
     await batch.commit();
+    await sendStorePushNotification(params.storeId, params.notifId);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `stores/${params.storeId}/restockOrders/${params.orderId}`);
   }
@@ -1226,6 +1259,7 @@ export async function sendStoreNotification(params: {
       read: false,
       createdAt: serverTimestamp(),
     });
+    await sendStorePushNotification(params.storeId, params.notificationId);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
@@ -1570,6 +1604,7 @@ export async function reviewCorrectionRequest(params: {
       createdAt: serverTimestamp(),
     });
     await batch.commit();
+    await sendStorePushNotification(request.storeId, `notif_correction_${request.id}`);
     return;
   }
 
@@ -1763,6 +1798,7 @@ export async function reviewCorrectionRequest(params: {
         createdAt: serverTimestamp(),
       });
     });
+    await sendStorePushNotification(request.storeId, `notif_correction_${request.id}`);
   } catch (err) {
     if (err instanceof Error && /no longer pending|missing|already exists|do not match|Invalid transaction|totals|settled|later ledger activity|date is unavailable|ledger changed|timestamp is unavailable|fully available|balance has changed|payment record|payment transaction reference/.test(err.message)) throw err;
     handleFirestoreError(err, OperationType.WRITE, `stores/${request.storeId}/correctionRequests/${request.id}`);
