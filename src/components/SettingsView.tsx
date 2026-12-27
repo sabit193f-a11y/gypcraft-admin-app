@@ -68,7 +68,8 @@ export function SettingsView({ theme, onThemeChange, email, role, uid, stores, a
   };
 
   return (
-    <div className="space-y-6">\n      <LanguageSelector />
+    <div className="space-y-6">
+      <LanguageSelector />
       <div><h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#1A241E]">Settings</h1></div>
 
       <section className="max-w-2xl rounded-2xl border border-[#E5DDD0] bg-white p-5 sm:p-6 space-y-4">
