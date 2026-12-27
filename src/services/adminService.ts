@@ -1449,7 +1449,10 @@ export function subscribeCorrectionRequests(
   const rowsByStore = new Map<string, CorrectionRequest[]>();
   const unsubscribers = stores.map((store) =>
     onSnapshot(
-      collection(db, 'stores', store.storeId, 'correctionRequests'),
+      query(
+        collection(db, 'stores', store.storeId, 'correctionRequests'),
+        where('storeId', '==', store.storeId),
+      ),
       (snap) => {
         rowsByStore.set(store.storeId, snap.docs.map((d) => {
           const data = d.data() as Record<string, unknown>;
