@@ -1538,12 +1538,15 @@ export async function reviewCorrectionRequest(params: {
       }
       tx.update(storeRef, storeUpdate);
       tx.update(inventoryRef, inventoryUpdate);
+      const arrangement = original.paymentArrangement === 'partial_advance' || original.paymentArrangement === 'prepaid'
+        ? original.paymentArrangement
+        : 'pay_after_sale';
       tx.set(correctionRef, {
         id: correctionId, storeId: request.storeId, type: 'correction',
         productId: request.productId, productName: String(original.productName ?? request.productName),
         quantity: qty, unitPrice: num(original.unitPrice), totalAmount: request.transactionType === 'sale' ? amount : 0,
         dueDelta: request.transactionType === 'sale' ? -dueDelta : 0, advanceUsed: 0,
-        paymentArrangement: original.paymentArrangement ?? 'pay_after_sale',
+        paymentArrangement: arrangement,
         note: `Approved correction for ${request.transactionType} ${request.transactionId}. Reason: ${request.reason}`.slice(0, 300),
         createdBy: params.adminUid, createdAt: serverTimestamp(),
       });
