@@ -1510,6 +1510,32 @@ export async function reviewCorrectionRequest(params: {
         throw new Error('Request details do not match the original transaction.');
       }
       if (!Number.isInteger(qty) || qty <= 0 || Number(inventory.currentStock ?? 0) < 0) throw new Error('Invalid transaction or inventory values.');
+      if (request.transactionType === 'sale') {
+        const originalCreatedAt = original.createdAt;
+        if (!(originalCreatedAt instanceof Timestamp)) {
+          throw new Error('Original sale date is unavailable. Admin must reconcile this request manually.');
+        }
+        const txHistoryQuery = query(
+          collection(db, 'stores', request.storeId, 'transactions'),
+          where('createdAt', '>=', originalCreatedAt),
+          limit(200)
+        );
+        const paymentHistoryQuery = query(
+          collection(db, 'stores', request.storeId, 'payments'),
+          where('createdAt', '>=', originalCreatedAt),
+          limit(200)
+        );
+        const [laterTransactions, laterPayments] = await Promise.all([
+          tx.get(txHistoryQuery),
+          tx.get(paymentHistoryQuery),
+        ]);
+        const hasLaterActivity =
+          laterTransactions.docs.some((entry) => entry.id !== request.transactionId) ||
+          laterPayments.size > 0;
+        if (hasLaterActivity) {
+          throw new Error('This sale has later ledger activity. Admin must reconcile the balance manually before approving.');
+        }
+      }
       const currentStock = num(inventory.currentStock);
       const nextStock = currentStock + qty;
       const nextInventory = { currentStock: nextStock, updatedAt: serverTimestamp() };
