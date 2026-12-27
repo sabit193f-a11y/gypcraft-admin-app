@@ -45,6 +45,7 @@ const TX_LABELS: Record<StoreTransaction['type'], string> = {
   damage: 'Damaged',
   payment: 'Payment',
   due_adjustment: 'Adjustment',
+  correction: 'Correction',
 };
 
 export function OverviewView({
