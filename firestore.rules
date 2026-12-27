@@ -162,6 +162,28 @@ service cloud.firestore {
         allow create, update, delete: if isValidId(storeId) && isValidId(transactionId) && isAdmin();
       }
 
+      match /correctionRequests/{requestId} {
+        allow get: if isValidId(storeId) && isValidId(requestId) && (isStoreOwner(storeId) || isAdmin());
+        allow list: if (isStoreOwner(storeId) || isAdmin()) && resource.data.storeId == storeId;
+        allow create: if isValidId(storeId) && isValidId(requestId) && isStoreOwner(storeId)
+          && incoming().id == requestId && incoming().storeId == storeId
+          && incoming().transactionType in ['sale','damage']
+          && incoming().status == 'pending'
+          && incoming().reason is string && incoming().reason.size() >= 5 && incoming().reason.size() <= 500
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/stores/$(storeId)/transactions/$(incoming().transactionId))
+          && get(/databases/$(database)/documents/stores/$(storeId)/transactions/$(incoming().transactionId)).data.type == incoming().transactionType;
+        allow update: if isValidId(storeId) && isValidId(requestId) && isAdmin()
+          && resource.data.status == 'pending'
+          && incoming().diff(resource.data).affectedKeys().hasOnly(['status','reviewedAt','reviewedBy','reviewNote','correctionTransactionId'])
+          && incoming().status in ['approved','rejected']
+          && incoming().reviewedAt == request.time
+          && incoming().reviewedBy == request.auth.uid
+          && incoming().reviewNote is string && incoming().reviewNote.size() <= 500
+          && (incoming().status == 'rejected' || (incoming().correctionTransactionId is string && incoming().correctionTransactionId.size() > 0));
+        allow delete: if false;
+      }
+
       match /payments/{paymentId} {
         allow get: if isValidId(storeId) && isValidId(paymentId) && (isStoreOwner(storeId) || isAdmin());
         allow list: if (isStoreOwner(storeId) || isAdmin()) && resource.data.storeId == storeId;
