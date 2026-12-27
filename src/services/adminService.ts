@@ -1441,6 +1441,48 @@ export async function deleteDirectSale(saleId: string): Promise<{
   }
 }
 
+export function subscribeCorrectionRequests(
+  stores: StoreAccount[],
+  onChange: (requests: CorrectionRequest[]) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  const rowsByStore = new Map<string, CorrectionRequest[]>();
+  const unsubscribers = stores.map((store) =>
+    onSnapshot(
+      collection(db, 'stores', store.storeId, 'correctionRequests'),
+      (snap) => {
+        rowsByStore.set(store.storeId, snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const status: CorrectionRequest['status'] = data.status === 'approved' ? 'approved' : data.status === 'rejected' ? 'rejected' : 'pending';
+          return {
+            id: d.id,
+            storeId: String(data.storeId ?? store.storeId),
+            storeName: String(data.storeName ?? store.storeName),
+            transactionId: String(data.transactionId ?? ''),
+            transactionType: data.transactionType === 'damage' ? 'damage' as const : data.transactionType === 'supply' ? 'supply' as const : data.transactionType === 'payment' ? 'payment' as const : 'sale' as const,
+            productId: String(data.productId ?? ''),
+            productName: String(data.productName ?? ''),
+            quantity: num(data.quantity),
+            totalAmount: num(data.totalAmount),
+            dueDelta: num(data.dueDelta),
+            advanceUsed: num(data.advanceUsed),
+            reason: String(data.reason ?? ''),
+            status,
+            createdAt: toDate(data.createdAt),
+            reviewedAt: toOptionalDate(data.reviewedAt),
+            reviewedBy: String(data.reviewedBy ?? ''),
+            reviewNote: String(data.reviewNote ?? ''),
+            correctionTransactionId: String(data.correctionTransactionId ?? ''),
+          };
+        }));
+        onChange([...rowsByStore.values()].flat().sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()));
+      },
+      (error) => onError(error),
+    ),
+  );
+  return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
+}
+
 export async function fetchCorrectionRequests(stores: StoreAccount[]): Promise<CorrectionRequest[]> {
   const rows = await Promise.all(stores.map(async (store) => {
     const snap = await getDocs(collection(db, 'stores', store.storeId, 'correctionRequests'));
