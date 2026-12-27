@@ -24,6 +24,7 @@ import { INITIAL_GYPCRAFT_CATALOG, PAYMENT_METHODS } from '../constants/catalog'
 import type {
   AdminMember,
   CatalogProduct,
+  CorrectionRequest,
   DirectSale,
   NotificationCategory,
   PaymentArrangement,
@@ -1433,5 +1434,124 @@ export async function deleteDirectSale(saleId: string): Promise<{
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `directSales/${saleId}`);
+  }
+}
+
+export async function fetchCorrectionRequests(stores: StoreAccount[]): Promise<CorrectionRequest[]> {
+  const rows = await Promise.all(stores.map(async (store) => {
+    const snap = await getDocs(collection(db, 'stores', store.storeId, 'correctionRequests'));
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: d.id,
+        storeId: String(data.storeId ?? store.storeId),
+        storeName: String(data.storeName ?? store.storeName),
+        transactionId: String(data.transactionId ?? ''),
+        transactionType: data.transactionType === 'damage' ? 'damage' as const : 'sale' as const,
+        productId: String(data.productId ?? ''),
+        productName: String(data.productName ?? ''),
+        quantity: num(data.quantity),
+        totalAmount: num(data.totalAmount),
+        dueDelta: num(data.dueDelta),
+        advanceUsed: num(data.advanceUsed),
+        reason: String(data.reason ?? ''),
+        status: data.status === 'approved' || data.status === 'rejected' ? data.status : 'pending',
+        createdAt: toDate(data.createdAt),
+        reviewedAt: toOptionalDate(data.reviewedAt),
+        reviewedBy: String(data.reviewedBy ?? ''),
+        reviewNote: String(data.reviewNote ?? ''),
+        correctionTransactionId: String(data.correctionTransactionId ?? ''),
+      };
+    });
+  }));
+  return rows.flat().sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+}
+
+export async function reviewCorrectionRequest(params: {
+  adminUid: string;
+  request: CorrectionRequest;
+  decision: 'approved' | 'rejected';
+  note: string;
+}): Promise<void> {
+  const { request, decision } = params;
+  const note = params.note.trim().slice(0, 500);
+  if (decision === 'rejected' && note.length < 3) throw new Error('Please add a short reason for rejecting this request.');
+  const requestRef = doc(db, 'stores', request.storeId, 'correctionRequests', request.id);
+  if (decision === 'rejected') {
+    await updateDoc(requestRef, {
+      status: 'rejected', reviewedAt: serverTimestamp(), reviewedBy: params.adminUid, reviewNote: note,
+    });
+    return;
+  }
+
+  const storeRef = doc(db, 'stores', request.storeId);
+  const originalRef = doc(db, 'stores', request.storeId, 'transactions', request.transactionId);
+  const inventoryRef = doc(db, 'stores', request.storeId, 'inventory', request.productId);
+  const correctionId = `correction_${request.id}`;
+  const correctionRef = doc(db, 'stores', request.storeId, 'transactions', correctionId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const [requestSnap, originalSnap, storeSnap, inventorySnap, correctionSnap] = await Promise.all([
+        tx.get(requestRef), tx.get(originalRef), tx.get(storeRef), tx.get(inventoryRef), tx.get(correctionRef),
+      ]);
+      if (!requestSnap.exists() || requestSnap.data().status !== 'pending') throw new Error('This request is no longer pending.');
+      if (!originalSnap.exists() || !storeSnap.exists() || !inventorySnap.exists()) throw new Error('Required original ledger data is missing.');
+      if (correctionSnap.exists()) throw new Error('A correction record already exists for this request.');
+      const original = originalSnap.data() as Record<string, unknown>;
+      const store = storeSnap.data() as Record<string, unknown>;
+      const inventory = inventorySnap.data() as Record<string, unknown>;
+      const qty = Number(original.quantity ?? 0);
+      const amount = Number(original.totalAmount ?? 0);
+      const dueDelta = Number(original.dueDelta ?? 0);
+      const advanceUsed = Number(original.advanceUsed ?? 0);
+      if (original.storeId !== request.storeId || original.type !== request.transactionType || original.productId !== request.productId || qty !== request.quantity) {
+        throw new Error('Request details do not match the original transaction.');
+      }
+      if (!Number.isInteger(qty) || qty <= 0 || Number(inventory.currentStock ?? 0) < 0) throw new Error('Invalid transaction or inventory values.');
+      const currentStock = num(inventory.currentStock);
+      const nextStock = currentStock + qty;
+      const nextInventory = { currentStock: nextStock, updatedAt: serverTimestamp() };
+      let storeUpdate: Record<string, unknown>;
+      let inventoryUpdate: Record<string, unknown>;
+      if (request.transactionType === 'sale') {
+        if (num(inventory.totalSold) < qty || num(store.totalSold) < qty || num(store.totalSalesAmount) < amount) throw new Error('Current totals no longer support reversing this sale.');
+        if (num(store.outstandingDue) < dueDelta) throw new Error('Some of this sale due has already been settled. Admin must reconcile the balance manually before approving.');
+        storeUpdate = {
+          totalStock: num(store.totalStock) + qty,
+          totalSold: num(store.totalSold) - qty,
+          totalSalesAmount: num(store.totalSalesAmount) - amount,
+          outstandingDue: num(store.outstandingDue) - dueDelta,
+          advanceBalance: num(store.advanceBalance) + advanceUsed,
+          updatedAt: serverTimestamp(),
+        };
+        inventoryUpdate = { ...nextInventory, totalSold: num(inventory.totalSold) - qty };
+      } else {
+        if (num(inventory.totalDamaged) < qty || num(store.totalDamaged) < qty) throw new Error('Current damage totals no longer support this correction.');
+        storeUpdate = {
+          totalStock: num(store.totalStock) + qty,
+          totalDamaged: num(store.totalDamaged) - qty,
+          updatedAt: serverTimestamp(),
+        };
+        inventoryUpdate = { ...nextInventory, totalDamaged: num(inventory.totalDamaged) - qty };
+      }
+      tx.update(storeRef, storeUpdate);
+      tx.update(inventoryRef, inventoryUpdate);
+      tx.set(correctionRef, {
+        id: correctionId, storeId: request.storeId, type: 'correction',
+        productId: request.productId, productName: String(original.productName ?? request.productName),
+        quantity: qty, unitPrice: num(original.unitPrice), totalAmount: request.transactionType === 'sale' ? amount : 0,
+        dueDelta: request.transactionType === 'sale' ? -dueDelta : 0, advanceUsed: 0,
+        paymentArrangement: original.paymentArrangement ?? 'pay_after_sale',
+        note: `Approved correction for ${request.transactionType} ${request.transactionId}. Reason: ${request.reason}`.slice(0, 300),
+        createdBy: params.adminUid, createdAt: serverTimestamp(),
+      });
+      tx.update(requestRef, {
+        status: 'approved', reviewedAt: serverTimestamp(), reviewedBy: params.adminUid,
+        reviewNote: note, correctionTransactionId: correctionId,
+      });
+    });
+  } catch (err) {
+    if (err instanceof Error && /no longer pending|missing|already exists|do not match|Invalid transaction|totals|already been settled/.test(err.message)) throw err;
+    handleFirestoreError(err, OperationType.WRITE, `stores/${request.storeId}/correctionRequests/${request.id}`);
   }
 }
