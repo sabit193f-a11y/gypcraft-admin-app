@@ -1450,7 +1450,7 @@ export async function fetchCorrectionRequests(stores: StoreAccount[]): Promise<C
         storeId: String(data.storeId ?? store.storeId),
         storeName: String(data.storeName ?? store.storeName),
         transactionId: String(data.transactionId ?? ''),
-        transactionType: data.transactionType === 'damage' ? 'damage' as const : 'sale' as const,
+        transactionType: data.transactionType === 'damage' ? 'damage' as const : data.transactionType === 'supply' ? 'supply' as const : data.transactionType === 'payment' ? 'payment' as const : 'sale' as const,
         productId: String(data.productId ?? ''),
         productName: String(data.productName ?? ''),
         quantity: num(data.quantity),
@@ -1489,87 +1489,164 @@ export async function reviewCorrectionRequest(params: {
 
   const storeRef = doc(db, 'stores', request.storeId);
   const originalRef = doc(db, 'stores', request.storeId, 'transactions', request.transactionId);
-  const inventoryRef = doc(db, 'stores', request.storeId, 'inventory', request.productId);
   const correctionId = `correction_${request.id}`;
   const correctionRef = doc(db, 'stores', request.storeId, 'transactions', correctionId);
+  const isPayment = request.transactionType === 'payment';
+  const paymentId = isPayment && request.transactionId.startsWith('paytx_')
+    ? request.transactionId.slice('paytx_'.length)
+    : '';
+  if (isPayment && !paymentId) throw new Error('Invalid payment transaction reference.');
+  const paymentRef = isPayment ? doc(db, 'stores', request.storeId, 'payments', paymentId) : null;
+  const inventoryRef = request.productId
+    ? doc(db, 'stores', request.storeId, 'inventory', request.productId)
+    : null;
+
   try {
-    let salePreflightUpdatedAt: Timestamp | null = null;
-    if (request.transactionType === 'sale') {
+    let financialPreflightUpdatedAt: Timestamp | null = null;
+    if (request.transactionType === 'sale' || isPayment) {
       const [preflightOriginal, preflightStore] = await Promise.all([getDoc(originalRef), getDoc(storeRef)]);
-      if (!preflightOriginal.exists() || !preflightStore.exists()) throw new Error('Original sale or store record is missing.');
+      if (!preflightOriginal.exists() || !preflightStore.exists()) throw new Error('Original transaction or store record is missing.');
       const originalCreatedAt = preflightOriginal.data().createdAt;
-      if (!(originalCreatedAt instanceof Timestamp)) throw new Error('Original sale date is unavailable. Admin must reconcile this request manually.');
+      if (!(originalCreatedAt instanceof Timestamp)) throw new Error('Original transaction date is unavailable. Admin must reconcile this request manually.');
       const [laterTransactions, laterPayments] = await Promise.all([
         getDocs(query(collection(db, 'stores', request.storeId, 'transactions'), where('createdAt', '>=', originalCreatedAt), limit(200))),
         getDocs(query(collection(db, 'stores', request.storeId, 'payments'), where('createdAt', '>=', originalCreatedAt), limit(200))),
       ]);
-      const hasLaterActivity = laterTransactions.docs.some((entry) => entry.id !== request.transactionId) || laterPayments.size > 0;
-      if (hasLaterActivity) throw new Error('This sale has later ledger activity. Admin must reconcile the balance manually before approving.');
+      const hasLaterTransactions = laterTransactions.docs.some((entry) => entry.id !== request.transactionId);
+      const hasOtherPayments = laterPayments.docs.some((entry) => !isPayment || entry.id !== paymentId);
+      if (hasLaterTransactions || hasOtherPayments) {
+        throw new Error('This transaction has later ledger activity. Admin must reconcile the balance manually before approving.');
+      }
       const updatedAt = preflightStore.data().updatedAt;
-      salePreflightUpdatedAt = updatedAt instanceof Timestamp ? updatedAt : null;
-      if (!salePreflightUpdatedAt) throw new Error('Store ledger timestamp is unavailable. Please retry.');
+      financialPreflightUpdatedAt = updatedAt instanceof Timestamp ? updatedAt : null;
+      if (!financialPreflightUpdatedAt) throw new Error('Store ledger timestamp is unavailable. Please retry.');
     }
+
     await runTransaction(db, async (tx) => {
-      const [requestSnap, originalSnap, storeSnap, inventorySnap, correctionSnap] = await Promise.all([
-        tx.get(requestRef), tx.get(originalRef), tx.get(storeRef), tx.get(inventoryRef), tx.get(correctionRef),
+      const [requestSnap, originalSnap, storeSnap, correctionSnap] = await Promise.all([
+        tx.get(requestRef), tx.get(originalRef), tx.get(storeRef), tx.get(correctionRef),
       ]);
       if (!requestSnap.exists() || requestSnap.data().status !== 'pending') throw new Error('This request is no longer pending.');
-      if (!originalSnap.exists() || !storeSnap.exists() || !inventorySnap.exists()) throw new Error('Required original ledger data is missing.');
+      if (!originalSnap.exists() || !storeSnap.exists()) throw new Error('Required original ledger data is missing.');
       if (correctionSnap.exists()) throw new Error('A correction record already exists for this request.');
+
       const original = originalSnap.data() as Record<string, unknown>;
       const store = storeSnap.data() as Record<string, unknown>;
-      const inventory = inventorySnap.data() as Record<string, unknown>;
       const qty = Number(original.quantity ?? 0);
       const amount = Number(original.totalAmount ?? 0);
-      const dueDelta = Number(original.dueDelta ?? 0);
-      const advanceUsed = Number(original.advanceUsed ?? 0);
-      if (original.storeId !== request.storeId || original.type !== request.transactionType || original.productId !== request.productId || qty !== request.quantity) {
+      if (
+        original.storeId !== request.storeId ||
+        original.type !== request.transactionType ||
+        String(original.productId ?? '') !== request.productId ||
+        qty !== request.quantity ||
+        amount !== request.totalAmount
+      ) {
         throw new Error('Request details do not match the original transaction.');
       }
-      if (request.transactionType === 'sale') {
+
+      let storeUpdate: Record<string, unknown>;
+      let inventoryUpdate: Record<string, unknown> | null = null;
+      let correctionDueDelta = 0;
+      let correctionAmount = 0;
+      let correctionProductName = String(original.productName ?? request.productName);
+      let arrangement: PaymentArrangement =
+        original.paymentArrangement === 'partial_advance' || original.paymentArrangement === 'prepaid'
+          ? original.paymentArrangement
+          : 'pay_after_sale';
+
+      if (request.transactionType === 'sale' || isPayment) {
         const currentUpdatedAt = store.updatedAt;
-        if (!(currentUpdatedAt instanceof Timestamp) || !salePreflightUpdatedAt || currentUpdatedAt.toMillis() !== salePreflightUpdatedAt.toMillis()) {
+        if (!(currentUpdatedAt instanceof Timestamp) || !financialPreflightUpdatedAt || currentUpdatedAt.toMillis() !== financialPreflightUpdatedAt.toMillis()) {
           throw new Error('Store ledger changed while this request was being checked. Refresh and review again.');
         }
       }
-      if (!Number.isInteger(qty) || qty <= 0 || Number(inventory.currentStock ?? 0) < 0) throw new Error('Invalid transaction or inventory values.');
-      const currentStock = num(inventory.currentStock);
-      const nextStock = currentStock + qty;
-      const nextInventory = { currentStock: nextStock, updatedAt: serverTimestamp() };
-      let storeUpdate: Record<string, unknown>;
-      let inventoryUpdate: Record<string, unknown>;
-      if (request.transactionType === 'sale') {
-        if (num(inventory.totalSold) < qty || num(store.totalSold) < qty || num(store.totalSalesAmount) < amount) throw new Error('Current totals no longer support reversing this sale.');
-        if (num(store.outstandingDue) < dueDelta) throw new Error('Some of this sale due has already been settled. Admin must reconcile the balance manually before approving.');
+
+      if (request.transactionType === 'payment') {
+        if (!paymentRef) throw new Error('Payment record reference is missing.');
+        const paymentSnap = await tx.get(paymentRef);
+        if (!paymentSnap.exists()) throw new Error('Original payment record is missing.');
+        const payment = paymentSnap.data() as Record<string, unknown>;
+        const paymentAmount = num(payment.amount);
+        const previousDue = num(payment.previousDue);
+        const remainingDue = num(payment.remainingDue);
+        const appliedToDue = Math.max(0, previousDue - remainingDue);
+        const excessAdvance = Math.max(0, paymentAmount - appliedToDue);
+        if (paymentAmount !== amount || num(store.outstandingDue) !== remainingDue) {
+          throw new Error('Payment balance has changed. Admin must reconcile this payment manually.');
+        }
+        if (num(store.totalPaymentsReceived) < paymentAmount || num(store.advanceBalance) < excessAdvance) {
+          throw new Error('Current payment totals do not support this reversal.');
+        }
         storeUpdate = {
-          totalStock: num(store.totalStock) + qty,
-          totalSold: num(store.totalSold) - qty,
-          totalSalesAmount: num(store.totalSalesAmount) - amount,
-          outstandingDue: num(store.outstandingDue) - dueDelta,
-          advanceBalance: num(store.advanceBalance) + advanceUsed,
+          outstandingDue: previousDue,
+          advanceBalance: num(store.advanceBalance) - excessAdvance,
+          totalPaymentsReceived: num(store.totalPaymentsReceived) - paymentAmount,
           updatedAt: serverTimestamp(),
         };
-        inventoryUpdate = { ...nextInventory, totalSold: num(inventory.totalSold) - qty };
+        correctionDueDelta = appliedToDue;
+        correctionAmount = paymentAmount;
+        correctionProductName = 'Payment Reversal';
       } else {
-        if (num(inventory.totalDamaged) < qty || num(store.totalDamaged) < qty) throw new Error('Current damage totals no longer support this correction.');
-        storeUpdate = {
-          totalStock: num(store.totalStock) + qty,
-          totalDamaged: num(store.totalDamaged) - qty,
-          updatedAt: serverTimestamp(),
-        };
-        inventoryUpdate = { ...nextInventory, totalDamaged: num(inventory.totalDamaged) - qty };
+        if (!inventoryRef) throw new Error('Product inventory reference is missing.');
+        const inventorySnap = await tx.get(inventoryRef);
+        if (!inventorySnap.exists()) throw new Error('Product inventory record is missing.');
+        const inventory = inventorySnap.data() as Record<string, unknown>;
+        const currentStock = num(inventory.currentStock);
+        if (!Number.isInteger(qty) || qty <= 0) throw new Error('Invalid transaction quantity.');
+
+        if (request.transactionType === 'sale') {
+          const dueDelta = num(original.dueDelta);
+          const advanceUsed = num(original.advanceUsed);
+          if (num(inventory.totalSold) < qty || num(store.totalSold) < qty || num(store.totalSalesAmount) < amount) {
+            throw new Error('Current totals no longer support reversing this sale.');
+          }
+          if (num(store.outstandingDue) < dueDelta) {
+            throw new Error('Sale due has already been settled. Admin must reconcile the balance manually.');
+          }
+          storeUpdate = {
+            totalStock: num(store.totalStock) + qty,
+            totalSold: num(store.totalSold) - qty,
+            totalSalesAmount: num(store.totalSalesAmount) - amount,
+            outstandingDue: num(store.outstandingDue) - dueDelta,
+            advanceBalance: num(store.advanceBalance) + advanceUsed,
+            updatedAt: serverTimestamp(),
+          };
+          inventoryUpdate = { currentStock: currentStock + qty, totalSold: num(inventory.totalSold) - qty, updatedAt: serverTimestamp() };
+          correctionDueDelta = -dueDelta;
+          correctionAmount = amount;
+          correctionProductName = `Sale Reversal · ${request.productName}`;
+        } else if (request.transactionType === 'damage') {
+          if (num(inventory.totalDamaged) < qty || num(store.totalDamaged) < qty) {
+            throw new Error('Current damage totals no longer support this correction.');
+          }
+          storeUpdate = {
+            totalStock: num(store.totalStock) + qty,
+            totalDamaged: num(store.totalDamaged) - qty,
+            updatedAt: serverTimestamp(),
+          };
+          inventoryUpdate = { currentStock: currentStock + qty, totalDamaged: num(inventory.totalDamaged) - qty, updatedAt: serverTimestamp() };
+          correctionProductName = `Damage Reversal · ${request.productName}`;
+        } else {
+          if (currentStock < qty || num(inventory.totalSupplied) < qty || num(store.totalSupplied) < qty || num(store.totalStock) < qty) {
+            throw new Error('Supplied units are no longer fully available. Admin must reconcile stock manually.');
+          }
+          storeUpdate = {
+            totalStock: num(store.totalStock) - qty,
+            totalSupplied: num(store.totalSupplied) - qty,
+            updatedAt: serverTimestamp(),
+          };
+          inventoryUpdate = { currentStock: currentStock - qty, totalSupplied: num(inventory.totalSupplied) - qty, updatedAt: serverTimestamp() };
+          correctionProductName = `Supply Reversal · ${request.productName}`;
+        }
       }
+
       tx.update(storeRef, storeUpdate);
-      tx.update(inventoryRef, inventoryUpdate);
-      const arrangement = original.paymentArrangement === 'partial_advance' || original.paymentArrangement === 'prepaid'
-        ? original.paymentArrangement
-        : 'pay_after_sale';
+      if (inventoryUpdate && inventoryRef) tx.update(inventoryRef, inventoryUpdate);
       tx.set(correctionRef, {
         id: correctionId, storeId: request.storeId, type: 'correction',
-        productId: request.productId, productName: String(original.productName ?? request.productName),
-        quantity: qty, unitPrice: num(original.unitPrice), totalAmount: request.transactionType === 'sale' ? amount : 0,
-        dueDelta: request.transactionType === 'sale' ? -dueDelta : 0, advanceUsed: 0,
-        paymentArrangement: arrangement,
+        productId: request.productId, productName: correctionProductName.slice(0, 120),
+        quantity: qty, unitPrice: num(original.unitPrice), totalAmount: correctionAmount,
+        dueDelta: correctionDueDelta, advanceUsed: 0, paymentArrangement: arrangement,
         note: `Approved correction for ${request.transactionType} ${request.transactionId}. Reason: ${request.reason}`.slice(0, 300),
         createdBy: params.adminUid, createdAt: serverTimestamp(),
       });
@@ -1579,7 +1656,7 @@ export async function reviewCorrectionRequest(params: {
       });
     });
   } catch (err) {
-    if (err instanceof Error && /no longer pending|missing|already exists|do not match|Invalid transaction|totals|already been settled|later ledger activity|date is unavailable|ledger changed|timestamp is unavailable|Original sale or store/.test(err.message)) throw err;
+    if (err instanceof Error && /no longer pending|missing|already exists|do not match|Invalid transaction|totals|settled|later ledger activity|date is unavailable|ledger changed|timestamp is unavailable|fully available|balance has changed|payment record|payment transaction reference/.test(err.message)) throw err;
     handleFirestoreError(err, OperationType.WRITE, `stores/${request.storeId}/correctionRequests/${request.id}`);
   }
 }
