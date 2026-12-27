@@ -159,6 +159,7 @@ function mapTransactionDoc(id: string, data: Record<string, unknown>, storeName?
     note: String(data.note ?? ''),
     createdBy: String(data.createdBy ?? ''),
     createdAt: toDate(data.createdAt),
+    globalSupplyDeducted: typeof data.globalSupplyDeducted === 'boolean' ? data.globalSupplyDeducted : undefined,
   };
 }
 
@@ -981,6 +982,7 @@ export async function adminConfirmSupply(params: {
         advanceUsed: 0,
         paymentArrangement: arrangement,
         note: fields.note,
+        globalSupplyDeducted: params.deductGlobalSupply === true,
         createdBy: params.adminUid,
         createdAt: serverTimestamp(),
       });
@@ -1548,6 +1550,8 @@ export async function reviewCorrectionRequest(params: {
       let inventoryUpdate: Record<string, unknown> | null = null;
       let correctionDueDelta = 0;
       let correctionAmount = 0;
+      let restoreGlobalSupply = false;
+      let globalSupplyRestoreAmount = 0;
       let correctionProductName = String(original.productName ?? request.productName);
       let arrangement: PaymentArrangement =
         original.paymentArrangement === 'partial_advance' || original.paymentArrangement === 'prepaid'
@@ -1630,6 +1634,16 @@ export async function reviewCorrectionRequest(params: {
           if (currentStock < qty || num(inventory.totalSupplied) < qty || num(store.totalSupplied) < qty || num(store.totalStock) < qty) {
             throw new Error('Supplied units are no longer fully available. Admin must reconcile stock manually.');
           }
+          if (typeof original.globalSupplyDeducted !== 'boolean') {
+            throw new Error('This older supply record does not show whether central stock was deducted. Admin must reconcile it manually.');
+          }
+          if (original.globalSupplyDeducted) {
+            const catalogSnap = await tx.get(doc(db, 'catalog', request.productId));
+            if (!catalogSnap.exists()) throw new Error('Central catalog product is missing; manual stock reconciliation is required.');
+            const catalogData = catalogSnap.data() as Record<string, unknown>;
+            globalSupplyRestoreAmount = num(catalogData.availableSupply);
+            restoreGlobalSupply = true;
+          }
           storeUpdate = {
             totalStock: num(store.totalStock) - qty,
             totalSupplied: num(store.totalSupplied) - qty,
@@ -1642,6 +1656,7 @@ export async function reviewCorrectionRequest(params: {
 
       tx.update(storeRef, storeUpdate);
       if (inventoryUpdate && inventoryRef) tx.update(inventoryRef, inventoryUpdate);
+      if (restoreGlobalSupply) tx.update(doc(db, 'catalog', request.productId), { availableSupply: globalSupplyRestoreAmount + qty, updatedAt: serverTimestamp() });
       tx.set(correctionRef, {
         id: correctionId, storeId: request.storeId, type: 'correction',
         productId: request.productId, productName: correctionProductName.slice(0, 120),
