@@ -644,6 +644,7 @@ const STORE_ARCHIVE_SUBCOLLECTIONS = [
   'payments',
   'restockOrders',
   'notifications',
+  'correctionRequests',
 ] as const;
 
 /**
