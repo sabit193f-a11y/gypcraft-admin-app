@@ -40,7 +40,7 @@ export async function hashAdminPin(pin: string, salt: string): Promise<string> {
 }
 
 export async function saveAdminPin(uid: string, pin: string): Promise<void> {
-  if (!/^\\d{6}$/.test(pin)) throw new Error('PIN must contain exactly 6 digits.');
+  if (!/^\d{6}$/.test(pin)) throw new Error('PIN must contain exactly 6 digits.');
   const saltBytes = crypto.getRandomValues(new Uint8Array(16));
   const salt = Array.from(saltBytes, (b) => b.toString(16).padStart(2, '0')).join('');
   const hash = await hashAdminPin(pin, salt);
@@ -49,7 +49,7 @@ export async function saveAdminPin(uid: string, pin: string): Promise<void> {
 
 export async function verifyAdminPin(uid: string, pin: string): Promise<boolean> {
   const record = readAdminPin(uid);
-  if (!record || !/^\\d{6}$/.test(pin)) return false;
+  if (!record || !/^\d{6}$/.test(pin)) return false;
   const candidate = await hashAdminPin(pin, record.salt);
   return candidate === record.hash;
 }
