@@ -141,7 +141,8 @@ function mapTransactionDoc(id: string, data: Record<string, unknown>, storeName?
       data.type === 'sale' ||
       data.type === 'damage' ||
       data.type === 'payment' ||
-      data.type === 'due_adjustment'
+      data.type === 'due_adjustment' ||
+      data.type === 'correction'
         ? data.type
         : 'supply',
     productId: String(data.productId ?? ''),
