@@ -1556,8 +1556,8 @@ export async function reviewCorrectionRequest(params: {
       const originalCreatedAt = preflightOriginal.data().createdAt;
       if (!(originalCreatedAt instanceof Timestamp)) throw new Error('Original transaction date is unavailable. Admin must reconcile this request manually.');
       const [laterTransactions, laterPayments] = await Promise.all([
-        getDocs(query(collection(db, 'stores', request.storeId, 'transactions'), where('createdAt', '>=', originalCreatedAt), limit(200))),
-        getDocs(query(collection(db, 'stores', request.storeId, 'payments'), where('createdAt', '>=', originalCreatedAt), limit(200))),
+        getDocs(query(collection(db, 'stores', request.storeId, 'transactions'), where('storeId', '==', request.storeId), where('createdAt', '>=', originalCreatedAt), limit(200))),
+        getDocs(query(collection(db, 'stores', request.storeId, 'payments'), where('storeId', '==', request.storeId), where('createdAt', '>=', originalCreatedAt), limit(200))),
       ]);
       const hasLaterTransactions = laterTransactions.docs.some((entry) => entry.id !== request.transactionId);
       const hasOtherPayments = laterPayments.docs.some((entry) => !isPayment || entry.id !== paymentId);
