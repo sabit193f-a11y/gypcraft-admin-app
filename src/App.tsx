@@ -596,8 +596,6 @@ export default function App() {
                 loading={correctionLoading}
                 onReview={async (request, decision, note) => {
                   await reviewCorrectionRequest({ adminUid: user.uid, request, decision, note });
-                  const refreshed = await fetchCorrectionRequests(stores);
-                  setCorrectionRequests(refreshed);
                   await refreshLedger();
                   showToast('success', decision === 'approved' ? 'Correction approved and ledger updated.' : 'Correction request rejected.');
                 }}
