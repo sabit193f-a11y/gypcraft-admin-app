@@ -3,6 +3,7 @@ import { KeyRound, Lock, Moon, ShieldCheck, Sun, UserRound, Unlock } from 'lucid
 import { isAdminPinLockEnabled, saveAdminPin, setAdminPinLockEnabled, verifyAdminPin } from '../utils/adminPin';
 import { StoreResetSelection } from './StoreResetSelection';
 import type { StoreAccount } from '../types/models';
+import { LanguageSelector } from '../utils/language';
 
 type ThemeMode = 'light' | 'dark';
 
@@ -67,7 +68,7 @@ export function SettingsView({ theme, onThemeChange, email, role, uid, stores, a
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6">\n      <LanguageSelector />
       <div><h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#1A241E]">Settings</h1></div>
 
       <section className="max-w-2xl rounded-2xl border border-[#E5DDD0] bg-white p-5 sm:p-6 space-y-4">
