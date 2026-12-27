@@ -91,11 +91,10 @@ export function SettingsView({ theme, onThemeChange, email, role, uid, stores, a
             {lockEnabled ? 'Disable App Lock' : 'Enable App Lock'}
           </button>
         </div>
-        {lockEnabled && <input aria-label="Current PIN" inputMode="numeric" maxLength={6} type="password" value={currentPin} onChange={e=>setCurrentPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="Enter current PIN to disable" className="w-full rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />}
+        <input aria-label="Current PIN" inputMode="numeric" maxLength={6} type="password" value={currentPin} onChange={e=>setCurrentPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="Current PIN" className="w-full rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
         <div className="border-t border-[#EFEAE0] pt-4 space-y-3">
           <h3 className="text-sm font-semibold text-[#1A241E]">Change PIN</h3>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <input aria-label="Current PIN for changing" inputMode="numeric" maxLength={6} type="password" value={currentPin} onChange={e=>setCurrentPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="Current PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
+          <div className="grid gap-3 sm:grid-cols-2">
             <input aria-label="New PIN" inputMode="numeric" maxLength={6} type="password" value={newPin} onChange={e=>setNewPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="New 6-digit PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
             <input aria-label="Confirm new PIN" inputMode="numeric" maxLength={6} type="password" value={confirmPin} onChange={e=>setConfirmPin(e.target.value.replace(/\\D/g,'').slice(0,6))} placeholder="Confirm new PIN" className="min-w-0 rounded-xl border border-[#E5DDD0] px-3 py-3 text-sm" />
           </div>
