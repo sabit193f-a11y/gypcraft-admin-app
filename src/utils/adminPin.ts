@@ -4,6 +4,7 @@ export interface AdminPinRecord {
 }
 
 const storageKey = (uid: string) => `gypcraft-admin-pin-v1:${uid}`;
+const lockEnabledKey = (uid: string) => `gypcraft-admin-pin-lock-enabled-v1:${uid}`;
 
 export function readAdminPin(uid: string): AdminPinRecord | null {
   try {
@@ -18,6 +19,20 @@ export function readAdminPin(uid: string): AdminPinRecord | null {
   }
 }
 
+export function isAdminPinLockEnabled(uid: string): boolean {
+  try {
+    // Keep the existing PIN-gate behaviour for users who have not changed this setting.
+    return window.localStorage.getItem(lockEnabledKey(uid)) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function setAdminPinLockEnabled(uid: string, enabled: boolean): void {
+  window.localStorage.setItem(lockEnabledKey(uid), String(enabled));
+  window.dispatchEvent(new Event('gypcraft-admin-lock-setting-changed'));
+}
+
 export async function hashAdminPin(pin: string, salt: string): Promise<string> {
   const bytes = new TextEncoder().encode(`gypcraft-admin-pin-v1:${salt}:${pin}`);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -25,7 +40,7 @@ export async function hashAdminPin(pin: string, salt: string): Promise<string> {
 }
 
 export async function saveAdminPin(uid: string, pin: string): Promise<void> {
-  if (!/^\d{6}$/.test(pin)) throw new Error('PIN must contain exactly 6 digits.');
+  if (!/^\\d{6}$/.test(pin)) throw new Error('PIN must contain exactly 6 digits.');
   const saltBytes = crypto.getRandomValues(new Uint8Array(16));
   const salt = Array.from(saltBytes, (b) => b.toString(16).padStart(2, '0')).join('');
   const hash = await hashAdminPin(pin, salt);
@@ -34,11 +49,14 @@ export async function saveAdminPin(uid: string, pin: string): Promise<void> {
 
 export async function verifyAdminPin(uid: string, pin: string): Promise<boolean> {
   const record = readAdminPin(uid);
-  if (!record || !/^\d{6}$/.test(pin)) return false;
-  const candidate = await hashAdminPin(pin, record.salt);
+  if (!record || !/^\\d{6}$/.test(pin)) return false;
+  const candidate = await hashAdminPin(uid, pin);
   return candidate === record.hash;
 }
 
 export function clearAdminPin(uid: string): void {
-  try { window.localStorage.removeItem(storageKey(uid)); } catch { /* ignore */ }
+  try {
+    window.localStorage.removeItem(storageKey(uid));
+    window.localStorage.removeItem(lockEnabledKey(uid));
+  } catch { /* ignore */ }
 }
