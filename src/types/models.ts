@@ -1,5 +1,5 @@
 export type PaymentArrangement = 'pay_after_sale' | 'partial_advance' | 'prepaid';
-export type TransactionType = 'supply' | 'sale' | 'damage' | 'payment' | 'due_adjustment';
+export type TransactionType = 'supply' | 'sale' | 'damage' | 'payment' | 'due_adjustment' | 'correction';
 export type NotificationCategory = 'supply' | 'payment' | 'due' | 'order' | 'announcement';
 export type RestockOrderStatus = 'whatsapp_draft' | 'confirmed' | 'dispatched' | 'cancelled';
 export type StoreAccountStatus = 'active' | 'disabled';
@@ -150,6 +150,7 @@ export type AdminTab =
   | 'products'
   | 'supply'
   | 'payments'
+  | 'corrections'
   | 'direct-sales'
   | 'reports'
   | 'settings';
@@ -165,4 +166,25 @@ export interface StoreSubData {
   transactions: StoreTransaction[];
   payments: StorePayment[];
   restockOrders: RestockOrder[];
+}
+
+export interface CorrectionRequest {
+  id: string;
+  storeId: string;
+  storeName: string;
+  transactionId: string;
+  transactionType: 'sale' | 'damage';
+  productId: string;
+  productName: string;
+  quantity: number;
+  totalAmount: number;
+  dueDelta: number;
+  advanceUsed: number;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: Date;
+  reviewedAt?: Date | null;
+  reviewedBy?: string;
+  reviewNote?: string;
+  correctionTransactionId?: string;
 }
