@@ -1,0 +1,70 @@
+import { getMessaging, getToken, isSupported } from 'firebase/messaging';
+import { auth, firebaseApp } from './firebase';
+
+const PUSH_WORKER_URL = 'https://gypcraft-push.sabit-193f.workers.dev';
+
+async function getFcmServiceWorker(): Promise<ServiceWorkerRegistration> {
+  if (!('serviceWorker' in navigator)) {
+    throw new Error('This browser does not support background notifications.');
+  }
+  const registration = await navigator.serviceWorker.register(
+    '/fcm/firebase-messaging-sw.js',
+    { scope: '/fcm/' }
+  );
+  if (!registration.active) {
+    const installing = registration.installing || registration.waiting;
+    if (installing) {
+      await new Promise<void>((resolve, reject) => {
+        if (installing.state === 'activated') return resolve();
+        installing.addEventListener('statechange', () => {
+          if (installing.state === 'activated') resolve();
+          if (installing.state === 'redundant') reject(new Error('Notification service worker could not start.'));
+        });
+      });
+    }
+  }
+  return registration;
+}
+
+export async function enableAdminPushAlerts(): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sign in to the Admin App first.');
+  if (!('Notification' in window)) {
+    throw new Error('This browser does not support notifications.');
+  }
+
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') {
+    throw new Error('Notification permission was not granted.');
+  }
+  if (!(await isSupported())) {
+    throw new Error('Background push is not supported in this browser. On iPhone, install the app from Safari Home Screen first.');
+  }
+
+  const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY;
+  if (!vapidKey) {
+    throw new Error('Add the Firebase Web Push VAPID key to the Admin App environment first.');
+  }
+
+  const registration = await getFcmServiceWorker();
+  const token = await getToken(getMessaging(firebaseApp), {
+    vapidKey,
+    serviceWorkerRegistration: registration,
+  });
+  if (!token) throw new Error('Firebase did not create a notification token.');
+
+  const idToken = await user.getIdToken();
+  const response = await fetch(PUSH_WORKER_URL + '/admin/register', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + idToken,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fcmToken: token }),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(typeof result.error === 'string' ? result.error : 'Could not register this device for Admin alerts.');
+  }
+  return 'Admin push alerts are enabled on this device.';
+}
