@@ -51,7 +51,7 @@ export function ProductsView({ products, onToast }: ProductsViewProps) {
     if (!q) return true;
     return (
       p.name.toLowerCase().includes(q) ||
-      p.category.toLowerCase().includes(q) ||
+      p.category.toLowerCase().includes(q)
     );
   });
 
