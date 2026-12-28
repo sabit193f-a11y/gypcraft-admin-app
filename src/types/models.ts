@@ -188,4 +188,6 @@ export interface CorrectionRequest {
   reviewedBy?: string;
   reviewNote?: string;
   correctionTransactionId?: string;
+  /** Original supply metadata; undefined means a legacy record needs admin reconciliation. */
+  originalGlobalSupplyDeducted?: boolean;
 }

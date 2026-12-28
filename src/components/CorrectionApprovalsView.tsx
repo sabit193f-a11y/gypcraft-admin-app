@@ -6,11 +6,12 @@ import { formatBDT, formatDateTime } from '../utils/adminLedger';
 interface Props {
   requests: CorrectionRequest[];
   loading: boolean;
-  onReview: (request: CorrectionRequest, decision: 'approved' | 'rejected', note: string) => Promise<void>;
+  onReview: (request: CorrectionRequest, decision: 'approved' | 'rejected', note: string, legacySupplyDeducted?: boolean) => Promise<void>;
 }
 
 export function CorrectionApprovalsView({ requests, loading, onReview }: Props) {
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [supplyDeductionChoices, setSupplyDeductionChoices] = useState<Record<string, 'yes' | 'no' | ''>>({});
   const [busyId, setBusyId] = useState('');
   const [error, setError] = useState('');
 
@@ -28,10 +29,23 @@ export function CorrectionApprovalsView({ requests, loading, onReview }: Props) 
       setError('Add a short reason before rejecting.');
       return;
     }
+    const legacySupplyDeducted = request.transactionType === 'supply' && request.originalGlobalSupplyDeducted === undefined
+      ? supplyDeductionChoices[requestKey] === 'yes' ? true : supplyDeductionChoices[requestKey] === 'no' ? false : undefined
+      : undefined;
+    if (decision === 'approved' && request.transactionType === 'supply' && request.originalGlobalSupplyDeducted === undefined) {
+      if (legacySupplyDeducted === undefined) {
+        setError('Select whether central stock was deducted for this older supply record.');
+        return;
+      }
+      if (note.trim().length < 3) {
+        setError('Add a short reconciliation note explaining the evidence for this older supply record.');
+        return;
+      }
+    }
     setBusyId(requestKey);
     setError('');
     try {
-      await onReview(request, decision, note);
+      await onReview(request, decision, note, legacySupplyDeducted);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not review this request.');
     } finally {
@@ -78,7 +92,17 @@ export function CorrectionApprovalsView({ requests, loading, onReview }: Props) 
               </div>
               <div><p className="text-xs font-semibold text-[#5A665F]">Owner's reason</p><p className="mt-1 text-sm text-[#1A241E]">{request.reason}</p></div>
               {pending ? <>
-                <label className="block text-xs font-medium text-[#5A665F]">Admin note (required when rejecting)</label>
+                {request.transactionType === 'supply' && (request.originalGlobalSupplyDeducted === undefined ? (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2">
+                    <p className="text-xs font-semibold text-amber-900">Legacy supply reconciliation</p>
+                    <p className="text-xs text-amber-800">This record does not contain central-stock history. Check the original supply record/stock history, then select the correct option.</p>
+                    <div className="flex flex-wrap gap-4 text-sm text-amber-950">
+                      <label className="inline-flex items-center gap-2"><input type="radio" name={`central-stock-${requestKey}`} checked={supplyDeductionChoices[requestKey] === 'yes'} onChange={() => setSupplyDeductionChoices((prev) => ({ ...prev, [requestKey]: 'yes' }))} /> Central stock was deducted</label>
+                      <label className="inline-flex items-center gap-2"><input type="radio" name={`central-stock-${requestKey}`} checked={supplyDeductionChoices[requestKey] === 'no'} onChange={() => setSupplyDeductionChoices((prev) => ({ ...prev, [requestKey]: 'no' }))} /> Central stock was not deducted</label>
+                    </div>
+                  </div>
+                ) : <p className="rounded-xl bg-[#F1F5F2] p-3 text-xs text-[#365044]">Central stock history verified from the original record: {request.originalGlobalSupplyDeducted ? 'Deducted' : 'Not deducted'}.</p>)}
+                <label className="block text-xs font-medium text-[#5A665F]">Admin note (required for rejection and legacy supply reconciliation)</label>
                 <textarea rows={2} maxLength={500} value={notes[requestKey] ?? ''} onChange={(e) => setNotes((prev) => ({ ...prev, [requestKey]: e.target.value }))} placeholder="Add review note…" className="w-full rounded-xl border border-[#D8CEBE] px-3 py-2 text-sm outline-none focus:border-[#1B4332]" />
                 <div className="flex flex-wrap gap-2">
                   <button type="button" disabled={!!busyId} onClick={() => void review(request, 'approved')} className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-[#1B4332] px-4 text-sm font-semibold text-white disabled:opacity-50">

@@ -1695,9 +1695,12 @@ export function subscribeCorrectionRequests(
   const unsubscribers: Unsubscribe[] = [];
   let disposed = false;
 
-  const mapRows = (store: StoreAccount, docs: QueryDocumentSnapshot[]) => {
+  const revisionByStore = new Map<string, number>();
+  const mapRows = async (store: StoreAccount, docs: QueryDocumentSnapshot[]) => {
     const fallbackName = getStoreName?.(store.storeId) || store.storeName;
-    rowsByStore.set(store.storeId, docs.map((d) => {
+    const revision = (revisionByStore.get(store.storeId) ?? 0) + 1;
+    revisionByStore.set(store.storeId, revision);
+    const mappedRows = await Promise.all(docs.map(async (d) => {
       const data = d.data() as Record<string, unknown>;
       const status: CorrectionRequest['status'] = data.status === 'approved' ? 'approved' : data.status === 'rejected' ? 'rejected' : 'pending';
       return {
@@ -1719,8 +1722,16 @@ export function subscribeCorrectionRequests(
         reviewedBy: String(data.reviewedBy ?? ''),
         reviewNote: String(data.reviewNote ?? ''),
         correctionTransactionId: String(data.correctionTransactionId ?? ''),
+        originalGlobalSupplyDeducted: data.transactionType === 'supply'
+          ? await getDoc(doc(db, 'stores', store.storeId, 'transactions', String(data.transactionId ?? ''))).then((original) => {
+              const value = original.exists() ? original.data().globalSupplyDeducted : undefined;
+              return typeof value === 'boolean' ? value : undefined;
+            })
+          : undefined,
       };
     }));
+    if (revisionByStore.get(store.storeId) !== revision) return;
+    rowsByStore.set(store.storeId, mappedRows);
     onChange([...rowsByStore.values()].flat().sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()));
   };
 
@@ -1729,12 +1740,12 @@ export function subscribeCorrectionRequests(
     let fallbackUnsub: Unsubscribe | null = null;
     const primaryUnsub = onSnapshot(
       query(colRef, where('storeId', '==', store.storeId), orderBy('createdAt', 'desc'), limit(100)),
-      (snap) => mapRows(store, snap.docs),
+      (snap) => { void mapRows(store, snap.docs).catch(onError); },
       (error) => {
         if (!disposed && isMissingIndexError(error)) {
           fallbackUnsub = onSnapshot(
             query(colRef, where('storeId', '==', store.storeId), limit(100)),
-            (snap) => mapRows(store, snap.docs),
+            (snap) => { void mapRows(store, snap.docs).catch(onError); },
             (fbError) => onError(fbError),
           );
           return;
@@ -1839,6 +1850,7 @@ export async function reviewCorrectionRequest(params: {
   request: CorrectionRequest;
   decision: 'approved' | 'rejected';
   note: string;
+  legacySupplyDeducted?: boolean;
 }): Promise<void> {
   const { request, decision } = params;
   const note = params.note.trim().slice(0, 500);
@@ -2016,10 +2028,16 @@ export async function reviewCorrectionRequest(params: {
           if (currentStock < qty || num(inventory.totalSupplied) < qty || num(store.totalSupplied) < qty || num(store.totalStock) < qty) {
             throw new Error('Supplied units are no longer fully available. Admin must reconcile stock manually.');
           }
-          if (typeof original.globalSupplyDeducted !== 'boolean') {
-            throw new Error('This older supply record does not show whether central stock was deducted. Admin must reconcile it manually.');
+          const effectiveGlobalSupplyDeducted = typeof original.globalSupplyDeducted === 'boolean'
+            ? original.globalSupplyDeducted
+            : params.legacySupplyDeducted;
+          if (typeof effectiveGlobalSupplyDeducted !== 'boolean') {
+            throw new Error('Select whether central stock was deducted before approving this older supply record.');
           }
-          if (original.globalSupplyDeducted) {
+          if (typeof original.globalSupplyDeducted !== 'boolean' && note.length < 3) {
+            throw new Error('Add a reconciliation note explaining the evidence for this older supply record.');
+          }
+          if (effectiveGlobalSupplyDeducted) {
             const catalogSnap = await tx.get(doc(db, 'catalog', request.productId));
             if (!catalogSnap.exists()) throw new Error('Central catalog product is missing; manual stock reconciliation is required.');
             const catalogData = catalogSnap.data() as Record<string, unknown>;
@@ -2039,17 +2057,22 @@ export async function reviewCorrectionRequest(params: {
       tx.update(storeRef, storeUpdate);
       if (inventoryUpdate && inventoryRef) tx.update(inventoryRef, inventoryUpdate);
       if (restoreGlobalSupply) tx.update(doc(db, 'catalog', request.productId), { availableSupply: globalSupplyRestoreAmount + qty, updatedAt: serverTimestamp() });
+      const legacySupplyAudit = request.transactionType === 'supply' && typeof original.globalSupplyDeducted !== 'boolean'
+        ? ` Central stock previously deducted: ${params.legacySupplyDeducted ? 'Yes' : 'No'}. Admin reconciliation: ${note}`
+        : '';
       tx.set(correctionRef, {
         id: correctionId, storeId: request.storeId, type: 'correction',
         productId: request.productId, productName: correctionProductName.slice(0, 120),
         quantity: qty, unitPrice: num(original.unitPrice), totalAmount: correctionAmount,
         dueDelta: correctionDueDelta, advanceUsed: 0, paymentArrangement: arrangement,
-        note: `Approved correction for ${request.transactionType} ${request.transactionId}. Reason: ${request.reason}`.slice(0, 300),
+        note: `Approved correction for ${request.transactionType} ${request.transactionId}. Reason: ${request.reason}.${legacySupplyAudit}`.slice(0, 300),
         createdBy: params.adminUid, createdAt: serverTimestamp(),
       });
       tx.update(requestRef, {
         status: 'approved', reviewedAt: serverTimestamp(), reviewedBy: params.adminUid,
-        reviewNote: note, correctionTransactionId: correctionId,
+        reviewNote: (request.transactionType === 'supply' && typeof original.globalSupplyDeducted !== 'boolean'
+          ? `Central stock previously deducted: ${params.legacySupplyDeducted ? 'Yes' : 'No'}. ${note}`
+          : note).slice(0, 500), correctionTransactionId: correctionId,
       });
       tx.set(notificationRef, {
         id: `notif_correction_${request.id}`,
@@ -2063,7 +2086,7 @@ export async function reviewCorrectionRequest(params: {
     });
     await sendStorePushNotification(request.storeId, `notif_correction_${request.id}`);
   } catch (err) {
-    if (err instanceof Error && /no longer pending|missing|already exists|do not match|Invalid transaction|totals|settled|later ledger activity|date is unavailable|ledger changed|timestamp is unavailable|fully available|balance has changed|payment record|payment transaction reference/.test(err.message)) throw err;
+    if (err instanceof Error && /no longer pending|missing|already exists|do not match|Invalid transaction|totals|settled|later ledger activity|date is unavailable|ledger changed|timestamp is unavailable|fully available|balance has changed|payment record|payment transaction reference|Select whether central stock was deducted|reconciliation note/.test(err.message)) throw err;
     handleFirestoreError(err, OperationType.WRITE, `stores/${request.storeId}/correctionRequests/${request.id}`);
   }
 }

@@ -745,8 +745,8 @@ export default function App() {
               <CorrectionApprovalsView
                 requests={correctionRequests}
                 loading={correctionLoading}
-                onReview={async (request, decision, note) => {
-                  await reviewCorrectionRequest({ adminUid: user.uid, request, decision, note });
+                onReview={async (request, decision, note, legacySupplyDeducted) => {
+                  await reviewCorrectionRequest({ adminUid: user.uid, request, decision, note, legacySupplyDeducted });
                   await refreshLedger();
                   showToast('success', decision === 'approved' ? 'Correction approved and ledger updated.' : 'Correction request rejected.');
                 }}
