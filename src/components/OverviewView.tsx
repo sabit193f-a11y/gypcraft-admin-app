@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowRight, RefreshCw } from 'lucide-react';
+import { ArrowRight, ClipboardCheck, RefreshCw } from 'lucide-react';
 import type {
   AdminTab,
   CatalogProduct,
@@ -34,6 +34,8 @@ interface OverviewViewProps {
   transactions: StoreTransaction[];
   payments: StorePayment[];
   directSales: DirectSale[];
+  directSalesHasMore?: boolean;
+  pendingCorrectionsCount: number;
   ledgerLoading: boolean;
   onRefreshLedger: () => void;
   onNavigate: (tab: AdminTab) => void;
@@ -54,6 +56,8 @@ export function OverviewView({
   transactions,
   payments,
   directSales,
+  directSalesHasMore = false,
+  pendingCorrectionsCount,
   ledgerLoading,
   onRefreshLedger,
   onNavigate,
@@ -67,7 +71,6 @@ export function OverviewView({
     const totalPayments = stores.reduce((s, st) => s + st.totalPaymentsReceived, 0);
     const suppliedValue = computeSuppliedValue(transactions, stores, products);
     const totalSuppliedUnits = stores.reduce((s, st) => s + st.totalSupplied, 0);
-    const pendingOrdersCount = 0;
     return {
       storeSalesTotal,
       directSalesTotal,
@@ -76,7 +79,6 @@ export function OverviewView({
       totalPayments,
       suppliedValue,
       totalSuppliedUnits,
-      pendingOrdersCount,
     };
   }, [stores, directSales, transactions, products]);
 
@@ -114,6 +116,33 @@ export function OverviewView({
           Refresh Data
         </button>
       </div>
+
+      {/* Pending Correction Requests Alert */}
+      {pendingCorrectionsCount > 0 && (
+        <button
+          type="button"
+          onClick={() => onNavigate('corrections')}
+          className="w-full text-left rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3 hover:bg-amber-100/70 transition-colors"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-9 h-9 rounded-xl bg-amber-200/70 text-amber-900 flex items-center justify-center shrink-0">
+              <ClipboardCheck className="w-5 h-5" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-amber-950">
+                <span>Correction Requests</span>{' '}
+                <span className="tabular-nums">({pendingCorrectionsCount} pending)</span>
+              </p>
+              <p className="text-xs text-amber-900/80">
+                Review mistaken sale, damage, supply and payment entries from store owners.
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-950 whitespace-nowrap">
+            Review pending corrections <ArrowRight className="w-3.5 h-3.5" />
+          </span>
+        </button>
+      )}
 
       {/* KPI Strip — single clean border grid, tabular numerals */}
       <section className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
@@ -159,6 +188,11 @@ export function OverviewView({
           <p className="mt-3 text-xs text-[#5A665F] tabular-nums">
             Store {formatBDT(totals.storeSalesTotal)} · Direct {formatBDT(totals.directSalesTotal)}
           </p>
+          {directSalesHasMore && (
+            <p className="mt-1 text-[11px] text-amber-800">
+              Showing latest direct sales. Older records are excluded from totals until loaded.
+            </p>
+          )}
         </div>
 
         <div className="col-span-2 lg:col-span-1 bg-[#F7F1E3] border border-[#DFC99B] rounded-2xl p-4 sm:p-5">

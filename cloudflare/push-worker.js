@@ -227,8 +227,8 @@ async function sendToAdmins(env, title, body, tag) {
 
   const uniqueTokens = Array.from(new Set(tokens));
   const results = await Promise.allSettled(
-    uniqueTokens.map((token, index) =>
-      sendFcm(env, token, title, body, tag + "-" + index, env.ADMIN_APP_URL)
+    uniqueTokens.map((token) =>
+      sendFcm(env, token, title, body, tag, env.ADMIN_APP_URL)
     )
   );
   return results.filter((result) => result.status === "fulfilled").length;
@@ -319,12 +319,37 @@ async function handle(request, env) {
     const eventType = data.eventType;
     const eventId = data.eventId;
 
-    if (!["registration", "correction", "restock"].includes(eventType)) {
+    if (!["registration", "correction", "restock", "sale"].includes(eventType)) {
       throw new Error("Unsupported owner event.");
     }
 
+    const storeName = String(field(store, "storeName") || "A store");
+    let body = storeName;
+
     if (eventType === "registration") {
       if (eventId !== context.uid) throw new Error("Invalid registration event.");
+      body = storeName + " registered and is waiting for review.";
+    } else if (eventType === "sale") {
+      if (!validId(eventId)) throw new Error("Invalid event reference.");
+      const event = await firestoreGet(
+        "stores/" + context.uid + "/transactions/" + eventId,
+        context.token
+      );
+      if (
+        !event ||
+        field(event, "storeId") !== context.uid ||
+        field(event, "type") !== "sale" ||
+        field(event, "createdBy") !== context.uid
+      ) {
+        throw new Error("Store sale event not found.");
+      }
+      const productName = String(field(event, "productName") || "Product");
+      const qty = field(event, "quantity");
+      const total = field(event, "totalAmount");
+      const parts = [storeName, productName];
+      if (typeof qty === "number" && qty > 0) parts.push("x" + qty);
+      if (typeof total === "number" && total >= 0) parts.push("৳" + total);
+      body = parts.join(" · ");
     } else {
       if (!validId(eventId)) throw new Error("Invalid event reference.");
       const collectionName =
@@ -342,6 +367,19 @@ async function handle(request, env) {
       ) {
         throw new Error("Correction request is not pending.");
       }
+      if (eventType === "correction") {
+        const txType = String(field(event, "transactionType") || "transaction");
+        const reason = String(field(event, "reason") || "").trim().slice(0, 120);
+        body = reason
+          ? storeName + " · " + txType + " · " + reason
+          : storeName + " requested a " + txType + " correction.";
+      } else {
+        const productName = String(field(event, "productName") || "Product");
+        const qty = field(event, "requestedQty") ?? field(event, "quantity");
+        body = typeof qty === "number" && qty > 0
+          ? storeName + " · " + productName + " x" + qty
+          : storeName + " · " + productName;
+      }
     }
 
     const dedupeKey =
@@ -350,17 +388,18 @@ async function handle(request, env) {
       return json({ ok: true, duplicate: true });
     }
 
-    const storeName = String(field(store, "storeName") || "A store");
     const title =
       eventType === "registration"
         ? "New Store Registration"
         : eventType === "correction"
           ? "New Correction Request"
-          : "New Restock Order";
+          : eventType === "sale"
+            ? "New Store Sale"
+            : "New Restock Order";
     const delivered = await sendToAdmins(
       env,
       title,
-      storeName,
+      body,
       eventType + "-" + eventId
     );
     if (delivered > 0) {

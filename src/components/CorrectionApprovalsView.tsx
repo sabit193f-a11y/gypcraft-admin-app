@@ -22,12 +22,13 @@ export function CorrectionApprovalsView({ requests, loading, onReview }: Props) 
 
   const review = async (request: CorrectionRequest, decision: 'approved' | 'rejected') => {
     if (busyId) return;
-    const note = notes[request.id] ?? '';
+    const requestKey = `${request.storeId}:${request.id}`;
+    const note = notes[requestKey] ?? '';
     if (decision === 'rejected' && note.trim().length < 3) {
       setError('Add a short reason before rejecting.');
       return;
     }
-    setBusyId(request.id);
+    setBusyId(requestKey);
     setError('');
     try {
       await onReview(request, decision, note);
@@ -55,9 +56,10 @@ export function CorrectionApprovalsView({ requests, loading, onReview }: Props) 
         sorted.length === 0 ? <div className="rounded-xl border border-dashed border-[#D8CEBE] bg-white p-10 text-center text-sm text-[#5A665F]">No correction requests found.</div> :
         <div className="space-y-3">
           {sorted.map((request) => {
+            const requestKey = `${request.storeId}:${request.id}`;
             const pending = request.status === 'pending';
             const statusClass = request.status === 'approved' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : request.status === 'rejected' ? 'bg-rose-50 text-rose-800 border-rose-200' : 'bg-amber-50 text-amber-800 border-amber-200';
-            return <article key={request.id} className="rounded-2xl border border-[#E5DDD0] bg-white p-4 sm:p-5 space-y-3">
+            return <article key={requestKey} className="rounded-2xl border border-[#E5DDD0] bg-white p-4 sm:p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="font-semibold text-[#1A241E]">{request.storeName}</p>
@@ -77,10 +79,10 @@ export function CorrectionApprovalsView({ requests, loading, onReview }: Props) 
               <div><p className="text-xs font-semibold text-[#5A665F]">Owner's reason</p><p className="mt-1 text-sm text-[#1A241E]">{request.reason}</p></div>
               {pending ? <>
                 <label className="block text-xs font-medium text-[#5A665F]">Admin note (required when rejecting)</label>
-                <textarea rows={2} maxLength={500} value={notes[request.id] ?? ''} onChange={(e) => setNotes((prev) => ({ ...prev, [request.id]: e.target.value }))} placeholder="Add review note…" className="w-full rounded-xl border border-[#D8CEBE] px-3 py-2 text-sm outline-none focus:border-[#1B4332]" />
+                <textarea rows={2} maxLength={500} value={notes[requestKey] ?? ''} onChange={(e) => setNotes((prev) => ({ ...prev, [requestKey]: e.target.value }))} placeholder="Add review note…" className="w-full rounded-xl border border-[#D8CEBE] px-3 py-2 text-sm outline-none focus:border-[#1B4332]" />
                 <div className="flex flex-wrap gap-2">
                   <button type="button" disabled={!!busyId} onClick={() => void review(request, 'approved')} className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-[#1B4332] px-4 text-sm font-semibold text-white disabled:opacity-50">
-                    <FileCheck2 className="h-4 w-4" /> {busyId === request.id ? 'Working…' : 'Approve & Correct'}
+                    <FileCheck2 className="h-4 w-4" /> {busyId === requestKey ? 'Working…' : 'Approve & Correct'}
                   </button>
                   <button type="button" disabled={!!busyId} onClick={() => void review(request, 'rejected')} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-rose-200 bg-white px-4 text-sm font-semibold text-rose-700 disabled:opacity-50">
                     <XCircle className="h-4 w-4" /> Reject

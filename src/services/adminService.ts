@@ -392,15 +392,41 @@ export function subscribeRevokedUsers(
   );
 }
 
+function isMissingIndexError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = 'code' in err ? String((err as { code?: unknown }).code ?? '') : '';
+  const msg = 'message' in err ? String((err as { message?: unknown }).message ?? '') : '';
+  return code === 'failed-precondition' || /requires an index/i.test(msg);
+}
+
+async function getDocsOrderedByCreatedAt(
+  root: 'stores' | 'archivedStores',
+  storeId: string,
+  subcollection: 'transactions' | 'payments' | 'restockOrders',
+  maxDocs: number,
+) {
+  const ref = collection(db, root, storeId, subcollection);
+  try {
+    return await getDocs(
+      query(ref, where('storeId', '==', storeId), orderBy('createdAt', 'desc'), limit(maxDocs)),
+    );
+  } catch (err) {
+    if (isMissingIndexError(err)) {
+      return await getDocs(query(ref, where('storeId', '==', storeId), limit(maxDocs)));
+    }
+    throw err;
+  }
+}
+
 export async function fetchStoreSubData(store: StoreAccount): Promise<StoreSubData> {
   const sid = store.storeId;
-  const root = store.isArchived ? 'archivedStores' : 'stores';
+  const root: 'stores' | 'archivedStores' = store.isArchived ? 'archivedStores' : 'stores';
   try {
     const [invSnap, txSnap, paySnap, orderSnap] = await Promise.all([
       getDocs(query(collection(db, root, sid, 'inventory'), where('storeId', '==', sid), limit(200))),
-      getDocs(query(collection(db, root, sid, 'transactions'), where('storeId', '==', sid), limit(300))),
-      getDocs(query(collection(db, root, sid, 'payments'), where('storeId', '==', sid), limit(200))),
-      getDocs(query(collection(db, root, sid, 'restockOrders'), where('storeId', '==', sid), limit(100))),
+      getDocsOrderedByCreatedAt(root, sid, 'transactions', 300),
+      getDocsOrderedByCreatedAt(root, sid, 'payments', 200),
+      getDocsOrderedByCreatedAt(root, sid, 'restockOrders', 100),
     ]);
 
     const inventory: StoreInventoryItem[] = invSnap.docs.map((d) => {
@@ -446,25 +472,179 @@ export async function fetchAggregatedLedger(stores: StoreAccount[]): Promise<{
   const restockOrders: RestockOrder[] = [];
   const inventoriesByStore: Record<string, StoreInventoryItem[]> = {};
 
-  // Bounded concurrency batching to respect Firestore free-tier quota
-  const slice = stores.slice(0, 60);
-  const results = await Promise.allSettled(slice.map((st) => fetchStoreSubData(st)));
-
-  results.forEach((res, idx) => {
-    if (res.status === 'fulfilled') {
-      const store = slice[idx];
-      inventoriesByStore[store.storeId] = res.value.inventory;
-      transactions.push(...res.value.transactions);
-      payments.push(...res.value.payments);
-      restockOrders.push(...res.value.restockOrders);
-    }
-  });
+  // Process all stores in bounded chunks of 15 to avoid silent truncation and rate spikes
+  const CHUNK_SIZE = 15;
+  for (let i = 0; i < stores.length; i += CHUNK_SIZE) {
+    const chunk = stores.slice(i, i + CHUNK_SIZE);
+    const results = await Promise.allSettled(chunk.map((st) => fetchStoreSubData(st)));
+    results.forEach((res, idx) => {
+      if (res.status === 'fulfilled') {
+        const store = chunk[idx];
+        inventoriesByStore[store.storeId] = res.value.inventory;
+        transactions.push(...res.value.transactions);
+        payments.push(...res.value.payments);
+        restockOrders.push(...res.value.restockOrders);
+      }
+    });
+  }
 
   transactions.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   payments.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   restockOrders.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 
   return { transactions, payments, restockOrders, inventoriesByStore };
+}
+
+export function subscribeStoreLedgers(
+  stores: StoreAccount[],
+  callbacks: {
+    getStoreName: (storeId: string) => string;
+    onData: (data: {
+      transactions: StoreTransaction[];
+      payments: StorePayment[];
+      inventoriesByStore: Record<string, StoreInventoryItem[]>;
+    }) => void;
+    onNewTransaction?: (tx: StoreTransaction) => void;
+    onError?: (error: Error) => void;
+  },
+): Unsubscribe {
+  const txByStore = new Map<string, StoreTransaction[]>();
+  const payByStore = new Map<string, StorePayment[]>();
+  const invByStore = new Map<string, StoreInventoryItem[]>();
+  const seenTxIdsByStore = new Map<string, Set<string>>();
+  const initialTxLoaded = new Map<string, boolean>();
+  const unsubscribers: Unsubscribe[] = [];
+  let emitTimer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
+
+  const scheduleEmit = () => {
+    if (disposed || emitTimer !== null) return;
+    emitTimer = setTimeout(() => {
+      emitTimer = null;
+      if (disposed) return;
+      const transactions = [...txByStore.values()]
+        .flat()
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      const payments = [...payByStore.values()]
+        .flat()
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      const inventoriesByStore: Record<string, StoreInventoryItem[]> = {};
+      invByStore.forEach((items, sid) => {
+        inventoriesByStore[sid] = items;
+      });
+      callbacks.onData({ transactions, payments, inventoriesByStore });
+    }, 40);
+  };
+
+  const listenWithCreatedAtFallback = (
+    sid: string,
+    sub: 'transactions' | 'payments',
+    maxDocs: number,
+    onSnap: (docs: QueryDocumentSnapshot[]) => void,
+  ) => {
+    const colRef = collection(db, 'stores', sid, sub);
+    const orderedQuery = query(
+      colRef,
+      where('storeId', '==', sid),
+      orderBy('createdAt', 'desc'),
+      limit(maxDocs),
+    );
+    let fallbackUnsub: Unsubscribe | null = null;
+    const primaryUnsub = onSnapshot(
+      orderedQuery,
+      (snap) => onSnap(snap.docs),
+      (err) => {
+        if (!disposed && isMissingIndexError(err)) {
+          fallbackUnsub = onSnapshot(
+            query(colRef, where('storeId', '==', sid), limit(maxDocs)),
+            (snap) => onSnap(snap.docs),
+            (fbErr) => callbacks.onError?.(fbErr),
+          );
+          return;
+        }
+        callbacks.onError?.(err);
+      },
+    );
+    unsubscribers.push(() => {
+      primaryUnsub();
+      fallbackUnsub?.();
+    });
+  };
+
+  stores
+    .filter((st) => !st.isArchived)
+    .forEach((store) => {
+      const sid = store.storeId;
+      seenTxIdsByStore.set(sid, new Set<string>());
+      initialTxLoaded.set(sid, false);
+
+      listenWithCreatedAtFallback(sid, 'transactions', 150, (docs) => {
+        const storeName = callbacks.getStoreName(sid) || store.storeName;
+        const mapped = docs
+          .map((d) => mapTransactionDoc(d.id, d.data() as Record<string, unknown>, storeName))
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+        const seen = seenTxIdsByStore.get(sid) ?? new Set<string>();
+        const wasLoaded = initialTxLoaded.get(sid) === true;
+        if (!wasLoaded) {
+          mapped.forEach((tx) => seen.add(tx.id));
+          initialTxLoaded.set(sid, true);
+        } else {
+          mapped.forEach((tx) => {
+            if (!seen.has(tx.id)) {
+              seen.add(tx.id);
+              callbacks.onNewTransaction?.(tx);
+            }
+          });
+        }
+        seenTxIdsByStore.set(sid, seen);
+        txByStore.set(sid, mapped);
+        scheduleEmit();
+      });
+
+      listenWithCreatedAtFallback(sid, 'payments', 100, (docs) => {
+        const storeName = callbacks.getStoreName(sid) || store.storeName;
+        const mapped = docs
+          .map((d) => mapPaymentDoc(d.id, d.data() as Record<string, unknown>, storeName))
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        payByStore.set(sid, mapped);
+        scheduleEmit();
+      });
+
+      const invUnsub = onSnapshot(
+        query(collection(db, 'stores', sid, 'inventory'), where('storeId', '==', sid), limit(100)),
+        (snap) => {
+          invByStore.set(
+            sid,
+            snap.docs.map((d) => {
+              const data = d.data() as Record<string, unknown>;
+              return {
+                docId: d.id,
+                productId: String(data.productId ?? d.id),
+                storeId: String(data.storeId ?? sid),
+                currentStock: num(data.currentStock),
+                totalSupplied: num(data.totalSupplied),
+                totalSold: num(data.totalSold),
+                totalDamaged: num(data.totalDamaged),
+                updatedAt: toOptionalDate(data.updatedAt),
+              };
+            }),
+          );
+          scheduleEmit();
+        },
+        (err) => callbacks.onError?.(err),
+      );
+      unsubscribers.push(invUnsub);
+    });
+
+  return () => {
+    disposed = true;
+    if (emitTimer !== null) {
+      clearTimeout(emitTimer);
+      emitTimer = null;
+    }
+    unsubscribers.forEach((u) => u());
+  };
 }
 
 export type DirectSaleCursor = QueryDocumentSnapshot;
@@ -495,6 +675,36 @@ export async function fetchDirectSales(options?: {
     }
     handleFirestoreError(err, OperationType.LIST, 'directSales');
   }
+}
+
+export function subscribeDirectSales(options: {
+  pageSize?: number;
+  onData: (result: {
+    sales: DirectSale[];
+    rulesMissing: boolean;
+    hasMore: boolean;
+    nextCursor: DirectSaleCursor | null;
+  }) => void;
+  onError?: (error: Error) => void;
+}): Unsubscribe {
+  const pageSize = Math.max(1, Math.min(500, options.pageSize ?? 200));
+  return onSnapshot(
+    query(collection(db, 'directSales'), orderBy('createdAt', 'desc'), limit(pageSize + 1)),
+    (snap) => {
+      const hasMore = snap.docs.length > pageSize;
+      const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+      const sales = docs.map((d) => mapDirectSaleDoc(d.id, d.data() as Record<string, unknown>));
+      const nextCursor = hasMore ? docs[docs.length - 1] ?? null : null;
+      options.onData({ sales, rulesMissing: false, hasMore, nextCursor });
+    },
+    (err) => {
+      if (isPermissionDeniedError(err)) {
+        options.onData({ sales: [], rulesMissing: true, hasMore: false, nextCursor: null });
+        return;
+      }
+      options.onError?.(err);
+    },
+  );
 }
 
 export async function initializeInitialCatalog(existingProducts: CatalogProduct[]): Promise<number> {
@@ -1479,72 +1689,118 @@ export function subscribeCorrectionRequests(
   stores: StoreAccount[],
   onChange: (requests: CorrectionRequest[]) => void,
   onError: (error: Error) => void,
+  getStoreName?: (storeId: string) => string,
 ): Unsubscribe {
   const rowsByStore = new Map<string, CorrectionRequest[]>();
-  const unsubscribers = stores.map((store) =>
-    onSnapshot(
-      query(
-        collection(db, 'stores', store.storeId, 'correctionRequests'),
-        where('storeId', '==', store.storeId),
-      ),
-      (snap) => {
-        rowsByStore.set(store.storeId, snap.docs.map((d) => {
-          const data = d.data() as Record<string, unknown>;
-          const status: CorrectionRequest['status'] = data.status === 'approved' ? 'approved' : data.status === 'rejected' ? 'rejected' : 'pending';
-          return {
-            id: d.id,
-            storeId: String(data.storeId ?? store.storeId),
-            storeName: String(data.storeName ?? store.storeName),
-            transactionId: String(data.transactionId ?? ''),
-            transactionType: data.transactionType === 'damage' ? 'damage' as const : data.transactionType === 'supply' ? 'supply' as const : data.transactionType === 'payment' ? 'payment' as const : 'sale' as const,
-            productId: String(data.productId ?? ''),
-            productName: String(data.productName ?? ''),
-            quantity: num(data.quantity),
-            totalAmount: num(data.totalAmount),
-            dueDelta: num(data.dueDelta),
-            advanceUsed: num(data.advanceUsed),
-            reason: String(data.reason ?? ''),
-            status,
-            createdAt: toDate(data.createdAt),
-            reviewedAt: toOptionalDate(data.reviewedAt),
-            reviewedBy: String(data.reviewedBy ?? ''),
-            reviewNote: String(data.reviewNote ?? ''),
-            correctionTransactionId: String(data.correctionTransactionId ?? ''),
-          };
-        }));
-        onChange([...rowsByStore.values()].flat().sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()));
+  const unsubscribers: Unsubscribe[] = [];
+  let disposed = false;
+
+  const mapRows = (store: StoreAccount, docs: QueryDocumentSnapshot[]) => {
+    const fallbackName = getStoreName?.(store.storeId) || store.storeName;
+    rowsByStore.set(store.storeId, docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const status: CorrectionRequest['status'] = data.status === 'approved' ? 'approved' : data.status === 'rejected' ? 'rejected' : 'pending';
+      return {
+        id: d.id,
+        storeId: String(data.storeId ?? store.storeId),
+        storeName: String(data.storeName ?? fallbackName),
+        transactionId: String(data.transactionId ?? ''),
+        transactionType: data.transactionType === 'damage' ? 'damage' as const : data.transactionType === 'supply' ? 'supply' as const : data.transactionType === 'payment' ? 'payment' as const : 'sale' as const,
+        productId: String(data.productId ?? ''),
+        productName: String(data.productName ?? ''),
+        quantity: num(data.quantity),
+        totalAmount: num(data.totalAmount),
+        dueDelta: num(data.dueDelta),
+        advanceUsed: num(data.advanceUsed),
+        reason: String(data.reason ?? ''),
+        status,
+        createdAt: toDate(data.createdAt),
+        reviewedAt: toOptionalDate(data.reviewedAt),
+        reviewedBy: String(data.reviewedBy ?? ''),
+        reviewNote: String(data.reviewNote ?? ''),
+        correctionTransactionId: String(data.correctionTransactionId ?? ''),
+      };
+    }));
+    onChange([...rowsByStore.values()].flat().sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()));
+  };
+
+  stores.filter((s) => !s.isArchived).forEach((store) => {
+    const colRef = collection(db, 'stores', store.storeId, 'correctionRequests');
+    let fallbackUnsub: Unsubscribe | null = null;
+    const primaryUnsub = onSnapshot(
+      query(colRef, where('storeId', '==', store.storeId), orderBy('createdAt', 'desc'), limit(100)),
+      (snap) => mapRows(store, snap.docs),
+      (error) => {
+        if (!disposed && isMissingIndexError(error)) {
+          fallbackUnsub = onSnapshot(
+            query(colRef, where('storeId', '==', store.storeId), limit(100)),
+            (snap) => mapRows(store, snap.docs),
+            (fbError) => onError(fbError),
+          );
+          return;
+        }
+        onError(error);
       },
-      (error) => onError(error),
-    ),
-  );
-  return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
+    );
+    unsubscribers.push(() => {
+      primaryUnsub();
+      fallbackUnsub?.();
+    });
+  });
+
+  return () => {
+    disposed = true;
+    unsubscribers.forEach((unsubscribe) => unsubscribe());
+  };
 }
 
 export function subscribeRestockOrders(
   stores: StoreAccount[],
   onChange: (orders: RestockOrder[]) => void,
   onError: (error: Error) => void,
+  getStoreName?: (storeId: string) => string,
 ): Unsubscribe {
   const rowsByStore = new Map<string, RestockOrder[]>();
-  const unsubscribers = stores.map((store) =>
-    onSnapshot(
-      query(
-        collection(db, 'stores', store.storeId, 'restockOrders'),
-        where('storeId', '==', store.storeId),
-        orderBy('createdAt', 'desc'),
-        limit(100),
-      ),
-      (snap) => {
-        rowsByStore.set(store.storeId, snap.docs.map((d) => ({
-          ...mapOrderDoc(d.id, d.data() as Record<string, unknown>),
-          storeName: store.storeName,
-        })));
-        onChange([...rowsByStore.values()].flat().sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()));
+  const unsubscribers: Unsubscribe[] = [];
+  let disposed = false;
+
+  const mapRows = (store: StoreAccount, docs: QueryDocumentSnapshot[]) => {
+    const storeName = getStoreName?.(store.storeId) || store.storeName;
+    rowsByStore.set(store.storeId, docs.map((d) => ({
+      ...mapOrderDoc(d.id, d.data() as Record<string, unknown>),
+      storeName,
+    })));
+    onChange([...rowsByStore.values()].flat().sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()));
+  };
+
+  stores.filter((s) => !s.isArchived).forEach((store) => {
+    const colRef = collection(db, 'stores', store.storeId, 'restockOrders');
+    let fallbackUnsub: Unsubscribe | null = null;
+    const primaryUnsub = onSnapshot(
+      query(colRef, where('storeId', '==', store.storeId), orderBy('createdAt', 'desc'), limit(100)),
+      (snap) => mapRows(store, snap.docs),
+      (error) => {
+        if (!disposed && isMissingIndexError(error)) {
+          fallbackUnsub = onSnapshot(
+            query(colRef, where('storeId', '==', store.storeId), limit(100)),
+            (snap) => mapRows(store, snap.docs),
+            (fbError) => onError(fbError),
+          );
+          return;
+        }
+        onError(error);
       },
-      (error) => onError(error),
-    ),
-  );
-  return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
+    );
+    unsubscribers.push(() => {
+      primaryUnsub();
+      fallbackUnsub?.();
+    });
+  });
+
+  return () => {
+    disposed = true;
+    unsubscribers.forEach((unsubscribe) => unsubscribe());
+  };
 }
 
 export async function fetchCorrectionRequests(stores: StoreAccount[]): Promise<CorrectionRequest[]> {
@@ -1590,20 +1846,27 @@ export async function reviewCorrectionRequest(params: {
   const requestRef = doc(db, 'stores', request.storeId, 'correctionRequests', request.id);
   const notificationRef = doc(db, 'stores', request.storeId, 'notifications', `notif_correction_${request.id}`);
   if (decision === 'rejected') {
-    const batch = writeBatch(db);
-    batch.update(requestRef, {
-      status: 'rejected', reviewedAt: serverTimestamp(), reviewedBy: params.adminUid, reviewNote: note,
+    await runTransaction(db, async (tx) => {
+      const requestSnap = await tx.get(requestRef);
+      if (!requestSnap.exists() || requestSnap.data().status !== 'pending') {
+        throw new Error('This request is no longer pending.');
+      }
+      tx.update(requestRef, {
+        status: 'rejected',
+        reviewedAt: serverTimestamp(),
+        reviewedBy: params.adminUid,
+        reviewNote: note,
+      });
+      tx.set(notificationRef, {
+        id: `notif_correction_${request.id}`,
+        storeId: request.storeId,
+        category: 'correction' as NotificationCategory,
+        title: 'Correction Request Rejected',
+        body: `Your ${request.transactionType} correction request was rejected. Note: ${note}`.slice(0, 500),
+        read: false,
+        createdAt: serverTimestamp(),
+      });
     });
-    batch.set(notificationRef, {
-      id: `notif_correction_${request.id}`,
-      storeId: request.storeId,
-      category: 'correction' as NotificationCategory,
-      title: 'Correction Request Rejected',
-      body: `Your ${request.transactionType} correction request was rejected. Note: ${note}`.slice(0, 500),
-      read: false,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
     await sendStorePushNotification(request.storeId, `notif_correction_${request.id}`);
     return;
   }

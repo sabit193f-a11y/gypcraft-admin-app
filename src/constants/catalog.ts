@@ -189,7 +189,7 @@ export const DIRECT_SALES_RULES_SNIPPET = `    function isValidPaymentMethod(val
     function isValidCustomerPhone(val) {
       return val is string
         && val.size() <= 24
-        && (val.size() == 0 || val.matches('^[0-9+\\\\-()\\\\s]{6,24}$'));
+        && (val.size() == 0 || val.matches('^[0-9+() -]{6,24}$'));
     }
 
     function isValidDirectSale(data, saleId) {

@@ -9,6 +9,8 @@ import {
   calculateDueAdjustment,
   calculatePaymentApplication,
   checkLegacySupplyBlock,
+  classifyCorrectionTx,
+  computeSuppliedValue,
   findInventoryByProductId,
   getBestAndWorstProducts,
   getLegacyCanonicalId,
@@ -1018,3 +1020,201 @@ test('supplying 5 units of all 11 products synchronizes cleanly to Store Owner i
   assert.equal(block2.blocked, true);
   assert.equal(block2.canonicalId, 'flower-vase-type-2');
 });
+
+test('classifyCorrectionTx correctly classifies sale, damage, supply, payment, and non-correction records', () => {
+  const base: StoreTransaction = {
+    id: 'tx_1',
+    storeId: 's1',
+    type: 'correction',
+    productId: 'p1',
+    productName: 'Sale Reversal · Vase',
+    quantity: 2,
+    unitPrice: 100,
+    totalAmount: 200,
+    dueDelta: -200,
+    advanceUsed: 0,
+    paymentArrangement: 'pay_after_sale',
+    note: 'Approved correction for sale sale_1.',
+    createdBy: 'admin',
+    createdAt: new Date('2026-12-20T10:00:00Z'),
+  };
+
+  assert.equal(classifyCorrectionTx({ ...base, type: 'sale' }), null);
+  assert.equal(classifyCorrectionTx(base), 'sale');
+  assert.equal(classifyCorrectionTx({ ...base, productName: 'Damage Reversal · Vase', note: 'Approved correction for damage d1' }), 'damage');
+  assert.equal(classifyCorrectionTx({ ...base, productName: 'Supply Reversal · Vase', note: 'Approved correction for supply sp1' }), 'supply');
+  assert.equal(classifyCorrectionTx({ ...base, productName: 'Payment Reversal', note: 'Approved correction for payment paytx_1' }), 'payment');
+});
+
+test('reports and supplied value subtract approved correction reversals and clamp at zero', () => {
+  const now = new Date();
+  const product = INITIAL_GYPCRAFT_CATALOG[0];
+  const txList: StoreTransaction[] = [
+    {
+      id: 'sup_1',
+      storeId: 's1',
+      type: 'supply',
+      productId: product.id,
+      productName: product.name,
+      quantity: 10,
+      unitPrice: product.wholesalePrice,
+      totalAmount: product.wholesalePrice * 10,
+      dueDelta: 0,
+      advanceUsed: 0,
+      paymentArrangement: 'pay_after_sale',
+      note: '',
+      createdBy: 'admin',
+      createdAt: now,
+    },
+    {
+      id: 'corr_sup_1',
+      storeId: 's1',
+      type: 'correction',
+      productId: product.id,
+      productName: `Supply Reversal · ${product.name}`,
+      quantity: 3,
+      unitPrice: product.wholesalePrice,
+      totalAmount: product.wholesalePrice * 3,
+      dueDelta: 0,
+      advanceUsed: 0,
+      paymentArrangement: 'pay_after_sale',
+      note: 'Approved correction for supply sup_1',
+      createdBy: 'admin',
+      createdAt: now,
+    },
+    {
+      id: 'sale_1',
+      storeId: 's1',
+      type: 'sale',
+      productId: product.id,
+      productName: product.name,
+      quantity: 4,
+      unitPrice: product.wholesalePrice,
+      totalAmount: product.wholesalePrice * 4,
+      dueDelta: product.wholesalePrice * 4,
+      advanceUsed: 0,
+      paymentArrangement: 'pay_after_sale',
+      note: '',
+      createdBy: 'owner',
+      createdAt: now,
+    },
+    {
+      id: 'corr_sale_1',
+      storeId: 's1',
+      type: 'correction',
+      productId: product.id,
+      productName: `Sale Reversal · ${product.name}`,
+      quantity: 2,
+      unitPrice: product.wholesalePrice,
+      totalAmount: product.wholesalePrice * 2,
+      dueDelta: -(product.wholesalePrice * 2),
+      advanceUsed: 0,
+      paymentArrangement: 'pay_after_sale',
+      note: 'Approved correction for sale sale_1',
+      createdBy: 'admin',
+      createdAt: now,
+    },
+    {
+      id: 'corr_sale_excess',
+      storeId: 's1',
+      type: 'correction',
+      productId: product.id,
+      productName: `Sale Reversal · ${product.name}`,
+      quantity: 10,
+      unitPrice: product.wholesalePrice,
+      totalAmount: product.wholesalePrice * 10,
+      dueDelta: 0,
+      advanceUsed: 0,
+      paymentArrangement: 'pay_after_sale',
+      note: 'Approved correction for sale old_sale',
+      createdBy: 'admin',
+      createdAt: now,
+    },
+    {
+      id: 'dmg_1',
+      storeId: 's1',
+      type: 'damage',
+      productId: product.id,
+      productName: product.name,
+      quantity: 3,
+      unitPrice: 0,
+      totalAmount: 0,
+      dueDelta: 0,
+      advanceUsed: 0,
+      paymentArrangement: 'pay_after_sale',
+      note: '',
+      createdBy: 'owner',
+      createdAt: now,
+    },
+    {
+      id: 'corr_dmg_1',
+      storeId: 's1',
+      type: 'correction',
+      productId: product.id,
+      productName: `Damage Reversal · ${product.name}`,
+      quantity: 1,
+      unitPrice: 0,
+      totalAmount: 0,
+      dueDelta: 0,
+      advanceUsed: 0,
+      paymentArrangement: 'pay_after_sale',
+      note: 'Approved correction for damage dmg_1',
+      createdBy: 'admin',
+      createdAt: now,
+    },
+  ];
+
+  // Supplied value: 10 supplied - 3 reversed = 7 * wholesalePrice
+  assert.equal(computeSuppliedValue(txList, [], [...INITIAL_GYPCRAFT_CATALOG]), product.wholesalePrice * 7);
+
+  // Product sales report clamps net store sales at >= 0 and subtracts damage reversal (3 - 1 = 2)
+  const report = buildProductSalesReport([product], txList, []);
+  assert.equal(report[0].storeUnitsSold, 0);
+  assert.equal(report[0].storeRevenue, 0);
+  assert.equal(report[0].unitsDamaged, 2);
+
+  // Time series subtracts sale reversal and payment reversal cleanly (and clamps at >= 0)
+  const series = buildTimeSeriesReport(
+    [
+      txList[2],
+      txList[3],
+      {
+        id: 'corr_pay_1',
+        storeId: 's1',
+        type: 'correction',
+        productId: '',
+        productName: 'Payment Reversal',
+        quantity: 0,
+        unitPrice: 0,
+        totalAmount: 150,
+        dueDelta: 150,
+        advanceUsed: 0,
+        paymentArrangement: 'pay_after_sale',
+        note: 'Approved correction for payment paytx_1',
+        createdBy: 'admin',
+        createdAt: now,
+      },
+    ],
+    [
+      {
+        id: 'p1',
+        storeId: 's1',
+        amount: 400,
+        method: 'Cash',
+        reference: '',
+        note: '',
+        previousDue: 400,
+        remainingDue: 0,
+        confirmedBy: 'admin',
+        createdAt: now,
+      },
+    ],
+    [],
+    'weekly',
+  );
+  const currentBucket = series.find((b) => b.storeSales > 0 || b.payments > 0);
+  assert.ok(currentBucket);
+  assert.equal(currentBucket.storeSales, product.wholesalePrice * 2);
+  assert.equal(currentBucket.payments, 250);
+});
+

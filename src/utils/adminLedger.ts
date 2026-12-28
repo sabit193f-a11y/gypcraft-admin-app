@@ -559,6 +559,22 @@ export interface ProductSalesSummary {
   unitsDamaged: number;
 }
 
+export type CorrectionTargetType = 'sale' | 'damage' | 'supply' | 'payment' | null;
+
+export function classifyCorrectionTx(tx: Pick<StoreTransaction, 'type' | 'productName' | 'note'>): CorrectionTargetType {
+  if (tx.type !== 'correction') return null;
+  const noteMatch = /^Approved correction for (sale|damage|supply|payment)\b/i.exec(tx.note || '');
+  if (noteMatch) {
+    return noteMatch[1].toLowerCase() as Exclude<CorrectionTargetType, null>;
+  }
+  const name = (tx.productName || '').trim().toLowerCase();
+  if (name.startsWith('sale reversal')) return 'sale';
+  if (name.startsWith('damage reversal')) return 'damage';
+  if (name.startsWith('supply reversal')) return 'supply';
+  if (name.startsWith('payment reversal')) return 'payment';
+  return null;
+}
+
 export function buildProductSalesReport(
   products: CatalogProduct[],
   storeTransactions: StoreTransaction[],
@@ -635,6 +651,18 @@ export function buildProductSalesReport(
       entry.unitsSupplied += tx.quantity;
     } else if (tx.type === 'damage') {
       entry.unitsDamaged += tx.quantity;
+    } else if (tx.type === 'correction') {
+      const target = classifyCorrectionTx(tx);
+      if (target === 'sale') {
+        entry.storeUnitsSold -= tx.quantity;
+        entry.storeRevenue -= tx.totalAmount;
+        entry.totalUnitsSold -= tx.quantity;
+        entry.totalRevenue -= tx.totalAmount;
+      } else if (target === 'supply') {
+        entry.unitsSupplied -= tx.quantity;
+      } else if (target === 'damage') {
+        entry.unitsDamaged -= tx.quantity;
+      }
     }
   }
 
@@ -645,6 +673,15 @@ export function buildProductSalesReport(
     entry.directRevenue += sale.totalAmount;
     entry.totalUnitsSold += sale.quantity;
     entry.totalRevenue += sale.totalAmount;
+  }
+
+  for (const entry of map.values()) {
+    entry.storeUnitsSold = Math.max(0, entry.storeUnitsSold);
+    entry.storeRevenue = Math.max(0, entry.storeRevenue);
+    entry.unitsSupplied = Math.max(0, entry.unitsSupplied);
+    entry.unitsDamaged = Math.max(0, entry.unitsDamaged);
+    entry.totalUnitsSold = Math.max(0, entry.storeUnitsSold + entry.directUnitsSold);
+    entry.totalRevenue = Math.max(0, entry.storeRevenue + entry.directRevenue);
   }
 
   return Array.from(map.values()).sort(
@@ -738,7 +775,13 @@ export function buildTimeSeriesReport(
     const pt = bucketMap.get(getBucketKey(tx.createdAt));
     if (!pt) continue;
     if (tx.type === 'sale') pt.storeSales += tx.totalAmount;
-    if (tx.type === 'supply') pt.suppliedValue += tx.totalAmount;
+    else if (tx.type === 'supply') pt.suppliedValue += tx.totalAmount;
+    else if (tx.type === 'correction') {
+      const target = classifyCorrectionTx(tx);
+      if (target === 'sale') pt.storeSales -= tx.totalAmount;
+      else if (target === 'supply') pt.suppliedValue -= tx.totalAmount;
+      else if (target === 'payment') pt.payments -= tx.totalAmount;
+    }
   }
 
   for (const pay of payments) {
@@ -751,6 +794,12 @@ export function buildTimeSeriesReport(
     if (pt) pt.directSales += sale.totalAmount;
   }
 
+  for (const pt of buckets) {
+    pt.storeSales = Math.max(0, pt.storeSales);
+    pt.suppliedValue = Math.max(0, pt.suppliedValue);
+    pt.payments = Math.max(0, pt.payments);
+  }
+
   return buckets;
 }
 
@@ -759,12 +808,16 @@ export function computeSuppliedValue(
   stores: StoreAccount[],
   products: CatalogProduct[]
 ): number {
-  const fromTx = transactions
-    .filter((t) => t.type === 'supply')
-    .reduce((sum, t) => sum + (t.totalAmount || 0), 0);
+  let fromTx = 0;
+  for (const t of transactions) {
+    if (t.type === 'supply') fromTx += t.totalAmount || 0;
+    else if (t.type === 'correction' && classifyCorrectionTx(t) === 'supply') {
+      fromTx -= t.totalAmount || 0;
+    }
+  }
   if (fromTx > 0) return fromTx;
 
-  // Fallback average only when stores already hold stock without supply transaction logs
+  // Avoid inventing estimated value when supply transaction logs are absent
   const totalUnits = stores.reduce((s, st) => s + (st.totalSupplied || 0), 0);
   if (totalUnits === 0 || products.length === 0) return 0;
   return 0;

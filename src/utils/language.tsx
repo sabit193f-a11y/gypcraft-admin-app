@@ -307,38 +307,161 @@ const translations: Record<string, string> = {
   "Supplied": "সরবরাহ হয়েছে",
   "Sold": "বিক্রি হয়েছে",
   "Dmg": "ক্ষতি",
+  "Admin sign in": "অ্যাডমিন সাইন ইন",
+  "Sign in with an authorized GypCraft administrator account.": "অনুমোদিত GypCraft অ্যাডমিন অ্যাকাউন্ট দিয়ে সাইন ইন করুন।",
+  "Manage stores, supply, payments & sales in one ledger.": "একই হিসাবে স্টোর, সরবরাহ, পেমেন্ট ও বিক্রি পরিচালনা করুন।",
+  "Connected directly to your shared GypCraft Store Owner database so stock supplies, offline payment confirmations, catalog prices, and account controls stay instantly in sync.": "আপনার GypCraft স্টোর মালিকের মূল ডাটাবেসের সাথে সরাসরি যুক্ত—ফলে স্টক সরবরাহ, পেমেন্ট নিশ্চিতকরণ, পণ্যের দাম ও অ্যাকাউন্ট নিয়ন্ত্রণ তাৎক্ষণিকভাবে সিঙ্ক থাকে।",
+  "Core products": "মূল পণ্য",
+  "Wholesale & retail": "পাইকারি ও খুচরা",
+  "Atomic": "নিরাপদ",
+  "Safe transactions": "নির্ভুল লেনদেন",
+  "GypCraft Studio Operations · Restricted Admin Console": "GypCraft স্টুডিও অপারেশনস · সংরক্ষিত অ্যাডমিন প্যানেল",
+  "Operations Console": "অপারেশনস কনসোল",
+  "Reset password": "পাসওয়ার্ড রিসেট",
+  "We will send a password reset link to your admin email.": "আপনার অ্যাডমিন ইমেইলে পাসওয়ার্ড রিসেট লিংক পাঠানো হবে।",
+  "Email Address": "ইমেইল ঠিকানা",
+  "Password": "পাসওয়ার্ড",
+  "Forgot password?": "পাসওয়ার্ড ভুলে গেছেন?",
+  "Sign In to Admin": "অ্যাডমিনে সাইন ইন করুন",
+  "Send Reset Link": "রিসেট লিংক পাঠান",
+  "Back to sign in": "সাইন ইনে ফিরে যান",
+  "Continue with Google": "Google দিয়ে চালিয়ে যান",
+  "or": "অথবা",
+  "Show password": "পাসওয়ার্ড দেখুন",
+  "Hide password": "পাসওয়ার্ড লুকান",
+  "Authorization Required": "অনুমোদন প্রয়োজন",
+  "Copy UID": "UID কপি করুন",
+  "Copied": "কপি হয়েছে",
+  "Enter your 6-digit PIN": "আপনার ৬ সংখ্যার পিন লিখুন",
+  "Unlock Admin": "অ্যাডমিন আনলক করুন",
+  "Weekly": "সাপ্তাহিক",
+  "Monthly": "মাসিক",
+  "Weekly Sales & Collections": "সাপ্তাহিক বিক্রি ও সংগ্রহ",
+  "Monthly Sales & Collections": "মাসিক বিক্রি ও সংগ্রহ",
+  "Store Owners": "স্টোর মালিকগণ",
+  "Back to all stores": "সব স্টোরে ফিরে যান",
+  "Supply Products": "পণ্য সরবরাহ",
+  "Record Payment": "পেমেন্ট রেকর্ড",
+  "Inventory": "মজুত",
+  "Archived": "আর্কাইভড",
+  "Disabled": "বন্ধ",
+  "Sync ledger": "হিসাব সিঙ্ক করুন",
+  "Manage": "পরিচালনা",
+  "Permanent delete": "স্থায়ীভাবে মুছুন",
+  "Delete Archived Store": "আর্কাইভড স্টোর মুছুন",
+  "Background Notifications": "ব্যাকগ্রাউন্ড নোটিফিকেশন",
+  "Enable Admin Alerts": "অ্যাডমিন নোটিফিকেশন চালু করুন",
+  "Enabling…": "চালু হচ্ছে…",
+  "Updating…": "আপডেট হচ্ছে…",
+  "Working…": "কাজ চলছে…",
+  "Approve & Correct": "অনুমোদন ও সংশোধন",
+  "Add a short reason before rejecting.": "প্রত্যাখ্যান করার আগে একটি সংক্ষিপ্ত কারণ লিখুন।",
+  "Notification Status": "নোটিফিকেশন অবস্থা",
+  "Allowed": "চালু আছে",
+  "Blocked": "ব্লক করা আছে",
+  "Not enabled yet": "এখনো চালু করা হয়নি",
+  "Not supported in this browser": "এই ব্রাউজারে সমর্থিত নয়",
+  "Install Admin App": "অ্যাডমিন অ্যাপ ইনস্টল করুন",
+  "Install GypCraft Admin on your device for faster access and offline support.": "দ্রুত অ্যাক্সেস ও অফলাইন সুবিধার জন্য আপনার ডিভাইসে GypCraft Admin ইনস্টল করুন।",
+  "You are offline. Showing cached data until your connection returns.": "আপনি অফলাইনে আছেন। ইন্টারনেট সংযোগ ফিরলে লাইভ ডেটা আবার দেখা যাবে।",
+  "New Store Sale": "নতুন স্টোর বিক্রি",
+  "New Correction Request": "নতুন সংশোধনের অনুরোধ",
+  "New Restock Order": "নতুন রিস্টক অর্ডার",
+  "New Store Registration": "নতুন স্টোর নিবন্ধন",
+  "Review pending corrections": "অপেক্ষমাণ সংশোধন পর্যালোচনা করুন",
+  "Export CSV": "CSV ডাউনলোড",
+  "Due Adjustment": "বকেয়া সমন্বয়",
+  "Adjust Due": "বকেয়া সমন্বয় করুন",
+  "Store Sale": "স্টোর বিক্রি",
+  "Payment": "পেমেন্ট",
+  "Adjustment": "সমন্বয়",
+  "Correction": "সংশোধন",
+  "Action": "অ্যাকশন",
+  "Terms": "শর্তাবলি",
+  "Contact": "যোগাযোগ",
+  "Sales": "বিক্রি",
+  "Items": "আইটেম",
+  "Units": "একক",
+  "Est. Total": "আনুমানিক মোট",
+  "Product / Note": "পণ্য / নোট",
+  "Due Change": "বকেয়ার পরিবর্তন",
+  "Current Units": "বর্তমান একক",
+  "Send Notification": "নোটিফিকেশন পাঠান",
+  "Account Status": "অ্যাকাউন্টের অবস্থা",
+  "Enable Store": "স্টোর চালু করুন",
+  "Disable Store": "স্টোর বন্ধ করুন",
+  "Clear": "মুছুন",
+  "Load older sales": "পুরোনো বিক্রি লোড করুন",
+  "Showing latest direct sales. Older records are excluded from totals until loaded.": "সর্বশেষ সরাসরি বিক্রি দেখানো হচ্ছে। লোড না করা পর্যন্ত পুরোনো রেকর্ড মোটে ধরা হয়নি।",
+  "Store Ledger": "স্টোর হিসাব",
+  "Choose your app language": "অ্যাপের ভাষা নির্বাচন করুন",
 };
 
+interface TrackedText {
+  original: string;
+  applied: string;
+}
+
 const LanguageContext = createContext<{language:AppLanguage;setLanguage:(language:AppLanguage)=>void}>({language:'en',setLanguage:()=>{}});
-const textNodeOriginals = new WeakMap<Text,string>();
-const attrOriginals = new WeakMap<Element,Record<string,string>>();
+const textNodeState = new WeakMap<Text, TrackedText>();
+const attrState = new WeakMap<Element, Record<string, TrackedText>>();
+
+function translateString(raw: string, language: AppLanguage): string {
+  if (language !== 'bn') return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return raw;
+  if (translations[trimmed]) {
+    return raw.replace(trimmed, translations[trimmed]);
+  }
+  const pendingMatch = /^(\d+)\s+pending$/i.exec(trimmed);
+  if (pendingMatch) {
+    return raw.replace(trimmed, `${pendingMatch[1]}টি অপেক্ষমাণ`);
+  }
+  const activeMatch = /^(\d+)\s+active$/i.exec(trimmed);
+  if (activeMatch) {
+    return raw.replace(trimmed, `${activeMatch[1]}টি সক্রিয়`);
+  }
+  const unitsSuppliedMatch = /^([\d,]+)\s+units supplied$/i.exec(trimmed);
+  if (unitsSuppliedMatch) {
+    return raw.replace(trimmed, `${unitsSuppliedMatch[1]} একক সরবরাহ`);
+  }
+  const soldMatch = /^(\d+)\s+sold$/i.exec(trimmed);
+  if (soldMatch) {
+    return raw.replace(trimmed, `${soldMatch[1]}টি বিক্রি`);
+  }
+  return raw;
+}
 
 function translateDom(root: ParentNode, language: AppLanguage) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);
-  nodes.forEach(node => {
-    const original = textNodeOriginals.get(node) ?? node.nodeValue ?? '';
-    textNodeOriginals.set(node, original);
-    const trimmed = original.trim();
-    if (!trimmed) return;
-    const translated = language === 'bn' ? (translations[trimmed] ?? trimmed) : original;
-    if (node.nodeValue !== translated) node.nodeValue = translated;
+  nodes.forEach((node) => {
+    const current = node.nodeValue ?? '';
+    const parentTag = node.parentElement?.tagName;
+    if (parentTag === 'SCRIPT' || parentTag === 'STYLE' || parentTag === 'CODE') return;
+    const prev = textNodeState.get(node);
+    const original = prev && current === prev.applied ? prev.original : current;
+    const next = translateString(original, language);
+    textNodeState.set(node, { original, applied: next });
+    if (current !== next) node.nodeValue = next;
   });
+
   if (root instanceof Element || root instanceof Document) {
     const elements = root instanceof Element ? [root, ...Array.from(root.querySelectorAll('*'))] : Array.from(root.querySelectorAll('*'));
-    elements.forEach(el => {
-      const attrs = ['placeholder','aria-label','title'];
-      const saved = attrOriginals.get(el) ?? {};
-      attrs.forEach(attr => {
+    elements.forEach((el) => {
+      const attrs = ['placeholder', 'aria-label', 'title'];
+      const saved = attrState.get(el) ?? {};
+      attrs.forEach((attr) => {
         const current = el.getAttribute(attr);
         if (current === null) return;
-        if (!(attr in saved)) saved[attr] = current;
-        const original = saved[attr];
-        const next = language === 'bn' ? (translations[original] ?? original) : original;
-        if (current !== next) el.setAttribute(attr,next);
+        const prev = saved[attr];
+        const original = prev && current === prev.applied ? prev.original : current;
+        const next = translateString(original, language);
+        saved[attr] = { original, applied: next };
+        if (current !== next) el.setAttribute(attr, next);
       });
-      attrOriginals.set(el,saved);
+      attrState.set(el, saved);
     });
   }
 }
@@ -352,17 +475,33 @@ export function LanguageProvider({children}:{children:ReactNode}) {
     try { localStorage.setItem('gypcraft-language',next); } catch { /* local preference only */ }
   };
   useEffect(() => {
+    document.documentElement.lang = language;
     let scheduled = false;
-    const apply = () => { scheduled = false; translateDom(document.body,language); };
-    apply();
-    const observer = new MutationObserver(() => {
+    let observer: MutationObserver | null = null;
+    const observeConfig: MutationObserverInit = {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['placeholder', 'aria-label', 'title'],
+    };
+    const apply = () => {
+      scheduled = false;
+      observer?.disconnect();
+      try {
+        translateDom(document.body, language);
+      } finally {
+        observer?.observe(document.body, observeConfig);
+      }
+    };
+    observer = new MutationObserver(() => {
       if (scheduled) return;
       scheduled = true;
       queueMicrotask(apply);
     });
-    observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['placeholder','aria-label','title']});
-    return () => observer.disconnect();
-  },[language]);
+    apply();
+    return () => observer?.disconnect();
+  }, [language]);
   const value = useMemo(()=>({language,setLanguage}),[language]);
   return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;
 }

@@ -111,8 +111,7 @@ html.dark [class*="border-[#EFEAE0]"],
 html.dark [class*="border-[#F2ECE1]"] {
   border-color: #34443a !important;
 }
-html.dark [class*="text-[#1A241E]"],
-html.dark [class*="text-[#1A2"] {
+html.dark [class*="text-[#1A241E]"] {
   color: #e6efe9 !important;
 }
 html.dark [class*="text-[#5A665F]"] {

@@ -70,6 +70,8 @@ export function StoresView({
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [deletingStoreId, setDeletingStoreId] = useState<string | null>(null);
+  const [deleteCandidate, setDeleteCandidate] = useState<StoreAccount | null>(null);
+  const [deleteConfirmName, setDeleteConfirmName] = useState('');
   const [detailTab, setDetailTab] = useState<'activity' | 'inventory' | 'payments' | 'orders'>('activity');
 
   // Notification form state
@@ -153,15 +155,17 @@ export function StoresView({
     }
   };
 
-  const handleDeleteArchivedStore = async (store: StoreAccount) => {
+  const handleDeleteArchivedStore = (store: StoreAccount) => {
     if (!store.isArchived || deletingStoreId) return;
-    const confirmed = window.confirm(
-      `Permanently delete "${store.storeName}" and all archived store records, then block this account from using the Store Owner App? This cannot be undone. The Firebase Authentication login record itself will remain.`
-    );
-    if (!confirmed) return;
-    const typedName = window.prompt(`Type "${store.storeName}" to confirm permanent deletion:`);
-    if (typedName?.trim() !== store.storeName) {
-      if (typedName !== null) onToast('info', 'Store name did not match. Nothing was deleted.');
+    setDeleteConfirmName('');
+    setDeleteCandidate(store);
+  };
+
+  const confirmDeleteArchivedStore = async () => {
+    const store = deleteCandidate;
+    if (!store || !store.isArchived || deletingStoreId) return;
+    if (deleteConfirmName.trim() !== store.storeName) {
+      onToast('info', 'Store name did not match. Nothing was deleted.');
       return;
     }
 
@@ -169,6 +173,8 @@ export function StoresView({
     try {
       await permanentlyDeleteArchivedStore({ storeId: store.storeId, adminUid });
       onToast('success', `${store.storeName} data was deleted and Store Owner access was blocked.`);
+      setDeleteCandidate(null);
+      setDeleteConfirmName('');
       if (selectedStoreId === store.storeId) setSelectedStoreId(null);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Could not permanently delete this store.');
@@ -176,6 +182,72 @@ export function StoresView({
       setDeletingStoreId(null);
     }
   };
+
+  const handleSyncSelectedStore = () => {
+    onRefreshLedger();
+    if (!selectedStore) return;
+    setLoadingDetail(true);
+    fetchStoreSubData(selectedStore)
+      .then((data) => setSubData(data))
+      .catch((err) => onToast('error', err instanceof Error ? err.message : 'Failed to load store activity.'))
+      .finally(() => setLoadingDetail(false));
+  };
+
+  const deleteModal = deleteCandidate && (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="delete-store-title"
+    >
+      <div className="w-full max-w-md rounded-2xl border border-[#E5DDD0] bg-white p-6 space-y-4 shadow-xl">
+        <div className="space-y-1.5">
+          <h2 id="delete-store-title" className="text-lg font-semibold text-[#912018]">
+            Delete Archived Store
+          </h2>
+          <p className="text-sm text-[#5A665F] leading-relaxed">
+            Permanently delete <strong className="text-[#1A241E]">{deleteCandidate.storeName}</strong> and all archived store records, then block this account from using the Store Owner App? This cannot be undone.
+          </p>
+        </div>
+        <div className="space-y-1.5">
+          <label htmlFor="confirm-delete-store-name" className="block text-xs font-medium text-[#5A665F]">
+            Type &ldquo;{deleteCandidate.storeName}&rdquo; to confirm:
+          </label>
+          <input
+            id="confirm-delete-store-name"
+            type="text"
+            autoFocus
+            value={deleteConfirmName}
+            onChange={(e) => setDeleteConfirmName(e.target.value)}
+            placeholder={deleteCandidate.storeName}
+            className="w-full min-h-[42px] rounded-xl border border-[#D8CEBE] bg-[#FAF7F2] px-3 text-sm text-[#1A241E] focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600"
+          />
+        </div>
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          <button
+            type="button"
+            disabled={!!deletingStoreId}
+            onClick={() => {
+              setDeleteCandidate(null);
+              setDeleteConfirmName('');
+            }}
+            className="min-h-[40px] px-4 rounded-xl border border-[#D8CEBE] bg-white text-sm font-medium text-[#5A665F] hover:bg-[#FAF7F2] disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={!!deletingStoreId || deleteConfirmName.trim() !== deleteCandidate.storeName}
+            onClick={() => void confirmDeleteArchivedStore()}
+            className="inline-flex min-h-[40px] items-center gap-1.5 px-4 rounded-xl bg-rose-700 text-white text-sm font-semibold hover:bg-rose-800 disabled:opacity-50"
+          >
+            {deletingStoreId === deleteCandidate.storeId && <Loader2 className="w-4 h-4 animate-spin" />}
+            Delete
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 
   const handleArrangementChange = async (store: StoreAccount, arrangement: PaymentArrangement) => {
     if (store.paymentArrangement === arrangement) return;
@@ -430,7 +502,7 @@ export function StoresView({
             </div>
             <button
               type="button"
-              onClick={onRefreshLedger}
+              onClick={handleSyncSelectedStore}
               className="text-xs font-medium text-[#1B4332] hover:underline"
             >
               Sync ledger
@@ -617,6 +689,7 @@ export function StoresView({
             </div>
           )}
         </div>
+        {deleteModal}
       </div>
     );
   }
@@ -657,7 +730,7 @@ export function StoresView({
                 statusFilter === st ? 'bg-white text-[#1B4332] shadow-xs' : 'text-[#5A665F] hover:text-[#1A241E]'
               }`}
             >
-              {st === 'all' ? 'All' : st === 'archived' ? 'Archive / Disabled' : st}
+              {st === 'all' ? 'All' : st === 'archived' ? 'Archived' : st}
             </button>
           ))}
         </div>
@@ -750,6 +823,7 @@ export function StoresView({
           </table>
         </div>
       </div>
+      {deleteModal}
     </div>
   );
 }

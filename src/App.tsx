@@ -22,6 +22,7 @@ import { DirectSalesView } from './components/DirectSalesView';
 import { CorrectionApprovalsView } from './components/CorrectionApprovalsView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OverviewView } from './components/OverviewView';
+import { OfflineBanner } from './components/OfflineBanner';
 import { PaymentsView } from './components/PaymentsView';
 import { ProductsView } from './components/ProductsView';
 import { ReportsView } from './components/ReportsView';
@@ -32,7 +33,9 @@ import { ToastStack } from './components/Toast';
 import {
   archiveDisabledStores,
   subscribeCorrectionRequests,
+  subscribeDirectSales,
   subscribeRestockOrders,
+  subscribeStoreLedgers,
   fetchAggregatedLedger,
   fetchDirectSales,
   subscribeArchivedStores,
@@ -42,6 +45,7 @@ import {
   reviewCorrectionRequest,
   type DirectSaleCursor,
 } from './services/adminService';
+import { showLocalAdminNotification, subscribeForegroundAdminMessages } from './services/messaging';
 import { auth, testConnection } from './services/firebase';
 import type {
   AdminMember,
@@ -113,9 +117,10 @@ export default function App() {
   const [directSalesHasMore, setDirectSalesHasMore] = useState(false);
   const [directSalesLoadingMore, setDirectSalesLoadingMore] = useState(false);
   const [directSalesCursor, setDirectSalesCursor] = useState<DirectSaleCursor | null>(null);
-  const directSalesLoadedForUidRef = useRef<string | null>(null);
+  const directSalesLoadedOlderRef = useRef(false);
   const archiveInFlightRef = useRef<Set<string>>(new Set());
-  const adminSessionStartedAtRef = useRef(Date.now());
+  const storesRef = useRef<StoreAccount[]>([]);
+  const storeNameByIdRef = useRef<Map<string, string>>(new Map());
   const notifiedAdminEventsRef = useRef<Set<string>>(new Set());
   const [ledgerLoading, setLedgerLoading] = useState(false);
 
@@ -180,19 +185,32 @@ export default function App() {
       setDirectSalesHasMore(false);
       setDirectSalesCursor(null);
       setDirectRulesMissing(false);
-      directSalesLoadedForUidRef.current = null;
+      directSalesLoadedOlderRef.current = false;
+      notifiedAdminEventsRef.current.clear();
       return;
     }
 
+    let storesInitialLoaded = false;
     const unsubStores = subscribeStores(
       (rows) => {
+        storesRef.current = rows;
+        const nameMap = new Map<string, string>();
+        rows.forEach((st) => nameMap.set(st.storeId, st.storeName));
+        storeNameByIdRef.current = nameMap;
         setStores(rows);
-        for (const store of rows) {
-          const eventKey = `store:${store.storeId}`;
-          if (!notifiedAdminEventsRef.current.has(eventKey)) {
-            notifiedAdminEventsRef.current.add(eventKey);
-            if ((store.createdAt?.getTime() ?? 0) >= adminSessionStartedAtRef.current) {
-              showToast('info', `New store registered: ${store.storeName}.`);
+
+        if (!storesInitialLoaded) {
+          rows.forEach((store) => notifiedAdminEventsRef.current.add(`store:${store.storeId}`));
+          storesInitialLoaded = true;
+        } else {
+          for (const store of rows) {
+            const eventKey = `store:${store.storeId}`;
+            if (!notifiedAdminEventsRef.current.has(eventKey)) {
+              notifiedAdminEventsRef.current.add(eventKey);
+              const title = 'New Store Registration';
+              const body = `New store registered: ${store.storeName}.`;
+              showToast('info', body);
+              showLocalAdminNotification(title, body, eventKey);
             }
           }
         }
@@ -208,15 +226,32 @@ export default function App() {
       (err) => showToast('error', err.message)
     );
 
+    let unsubForeground: (() => void) | null = null;
+    void subscribeForegroundAdminMessages(({ title, body, tag }) => {
+      const eventKey = tag ? `fcm:${tag}` : `fcm:${title}:${body}`;
+      if (notifiedAdminEventsRef.current.has(eventKey)) return;
+      notifiedAdminEventsRef.current.add(eventKey);
+      showToast('info', `${title}: ${body}`);
+    }).then((unsub) => {
+      unsubForeground = unsub;
+    });
+
     return () => {
       unsubStores();
       unsubArchivedStores();
       unsubCatalog();
+      unsubForeground?.();
     };
   }, [adminMember, showToast]);
 
+  const activeStoresKey = stores
+    .filter((s) => !s.isArchived)
+    .map((s) => s.storeId)
+    .sort()
+    .join(',');
+
   useEffect(() => {
-    if (!adminMember || stores.length === 0) {
+    if (!adminMember || !activeStoresKey) {
       setCorrectionRequests([]);
       setCorrectionLoading(false);
       return;
@@ -224,54 +259,109 @@ export default function App() {
     setCorrectionLoading(true);
     let receivedInitialSnapshot = false;
     const unsubscribe = subscribeCorrectionRequests(
-      stores,
+      storesRef.current,
       (rows) => {
         setCorrectionRequests(rows);
+        if (!receivedInitialSnapshot) {
+          rows.forEach((request) =>
+            notifiedAdminEventsRef.current.add(`correction:${request.storeId}:${request.id}`)
+          );
+          receivedInitialSnapshot = true;
+          setCorrectionLoading(false);
+          return;
+        }
         for (const request of rows) {
           const eventKey = `correction:${request.storeId}:${request.id}`;
           if (!notifiedAdminEventsRef.current.has(eventKey)) {
             notifiedAdminEventsRef.current.add(eventKey);
-            if (request.createdAt.getTime() >= adminSessionStartedAtRef.current) {
-              showToast('info', `New correction request from ${request.storeName}.`);
+            if (request.status === 'pending') {
+              const title = 'New Correction Request';
+              const body = `New correction request from ${request.storeName}.`;
+              showToast('info', body);
+              showLocalAdminNotification(title, body, eventKey);
             }
           }
-        }
-        if (!receivedInitialSnapshot) {
-          receivedInitialSnapshot = true;
-          setCorrectionLoading(false);
         }
       },
       (err) => {
         setCorrectionLoading(false);
         showToast('error', err.message || 'Could not load correction requests.');
       },
+      (storeId) => storeNameByIdRef.current.get(storeId) ?? '',
     );
     return unsubscribe;
-  }, [adminMember?.uid, stores, showToast]);
+  }, [adminMember?.uid, activeStoresKey, showToast]);
 
   useEffect(() => {
-    if (!adminMember || stores.length === 0) {
+    if (!adminMember || !activeStoresKey) {
       setRestockOrders([]);
       return;
     }
+    let receivedInitialSnapshot = false;
     const unsubscribe = subscribeRestockOrders(
-      stores,
+      storesRef.current,
       (rows) => {
         setRestockOrders(rows);
+        if (!receivedInitialSnapshot) {
+          rows.forEach((order) =>
+            notifiedAdminEventsRef.current.add(`restock:${order.storeId}:${order.id}`)
+          );
+          receivedInitialSnapshot = true;
+          return;
+        }
         for (const order of rows) {
           const eventKey = `restock:${order.storeId}:${order.id}`;
           if (!notifiedAdminEventsRef.current.has(eventKey)) {
             notifiedAdminEventsRef.current.add(eventKey);
-            if (order.createdAt.getTime() >= adminSessionStartedAtRef.current) {
-              showToast('info', `New restock order from ${order.storeName}.`);
-            }
+            const title = 'New Restock Order';
+            const body = `New restock order from ${order.storeName}.`;
+            showToast('info', body);
+            showLocalAdminNotification(title, body, eventKey);
           }
         }
       },
       (err) => showToast('error', err.message || 'Could not load restock orders.'),
+      (storeId) => storeNameByIdRef.current.get(storeId) ?? '',
     );
     return unsubscribe;
-  }, [adminMember?.uid, stores, showToast]);
+  }, [adminMember?.uid, activeStoresKey, showToast]);
+
+  useEffect(() => {
+    if (!adminMember || !activeStoresKey) {
+      setTransactions([]);
+      setPayments([]);
+      setInventoriesByStore({});
+      setLedgerLoading(false);
+      return;
+    }
+    setLedgerLoading(true);
+    const unsubscribe = subscribeStoreLedgers(storesRef.current, {
+      getStoreName: (storeId) => storeNameByIdRef.current.get(storeId) ?? '',
+      onData: (data) => {
+        setTransactions(data.transactions);
+        setPayments(data.payments);
+        setInventoriesByStore(data.inventoriesByStore);
+        setLedgerLoading(false);
+      },
+      onNewTransaction: (tx) => {
+        if (tx.type === 'sale') {
+          const eventKey = `sale:${tx.storeId}:${tx.id}`;
+          if (!notifiedAdminEventsRef.current.has(eventKey)) {
+            notifiedAdminEventsRef.current.add(eventKey);
+            const title = 'New Store Sale';
+            const body = `${tx.storeName || tx.storeId} · ${tx.productName || 'Product'} x${tx.quantity}`;
+            showToast('info', body);
+            showLocalAdminNotification(title, body, eventKey);
+          }
+        }
+      },
+      onError: (err) => {
+        setLedgerLoading(false);
+        showToast('error', err.message || 'Failed to sync store ledgers.');
+      },
+    });
+    return unsubscribe;
+  }, [adminMember?.uid, activeStoresKey, showToast]);
 
   // Move disabled stores into Archive as soon as their status update reaches the live listener.
   useEffect(() => {
@@ -314,7 +404,7 @@ export default function App() {
       setDirectRulesMissing(res.rulesMissing);
       setDirectSalesHasMore(res.hasMore);
       setDirectSalesCursor(res.nextCursor);
-      directSalesLoadedForUidRef.current = adminMember.uid;
+      directSalesLoadedOlderRef.current = false;
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Failed to load direct sales.');
     } finally {
@@ -327,6 +417,7 @@ export default function App() {
     setDirectSalesLoadingMore(true);
     try {
       const res = await fetchDirectSales({ pageSize: 200, cursor: directSalesCursor });
+      directSalesLoadedOlderRef.current = true;
       setDirectSales((prev) => {
         const seen = new Set(prev.map((s) => s.id));
         const extra = res.sales.filter((s) => !seen.has(s.id));
@@ -351,7 +442,6 @@ export default function App() {
       ]);
       setTransactions(agg.transactions);
       setPayments(agg.payments);
-      setRestockOrders(agg.restockOrders);
       setInventoriesByStore(agg.inventoriesByStore);
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Failed to sync store ledgers.');
@@ -360,41 +450,36 @@ export default function App() {
     }
   }, [adminMember, stores, loadDirectSales, showToast]);
 
-  // Load direct sales once per admin session
+  // Live subscribe to directSales (latest page) while preserving manually loaded older pages
   useEffect(() => {
     if (!adminMember) return;
-    if (directSalesLoadedForUidRef.current === adminMember.uid) return;
-    void loadDirectSales();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [adminMember?.uid]);
+    setDirectSalesLoading(true);
+    const unsubscribe = subscribeDirectSales({
+      pageSize: 200,
+      onData: (res) => {
+        setDirectRulesMissing(res.rulesMissing);
+        if (!directSalesLoadedOlderRef.current) {
+          setDirectSales(res.sales);
+          setDirectSalesHasMore(res.hasMore);
+          setDirectSalesCursor(res.nextCursor);
+        } else {
+          setDirectSales((prev) => {
+            const incomingIds = new Set(res.sales.map((s) => s.id));
+            const older = prev.filter((s) => !incomingIds.has(s.id));
+            return [...res.sales, ...older];
+          });
+        }
+        setDirectSalesLoading(false);
+      },
+      onError: (err) => {
+        setDirectSalesLoading(false);
+        showToast('error', err.message || 'Failed to load direct sales.');
+      },
+    });
+    return unsubscribe;
+  }, [adminMember?.uid, showToast]);
 
-  // Sync store subcollection ledgers when stores arrive or count changes
-  const storeCount = stores.length;
-  useEffect(() => {
-    if (!adminMember || storeCount === 0) return;
-    let cancelled = false;
-    setLedgerLoading(true);
-    void fetchAggregatedLedger(stores)
-      .then((agg) => {
-        if (cancelled) return;
-        setTransactions(agg.transactions);
-        setPayments(agg.payments);
-        setRestockOrders(agg.restockOrders);
-        setInventoriesByStore(agg.inventoriesByStore);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        showToast('error', err instanceof Error ? err.message : 'Failed to sync store ledgers.');
-      })
-      .finally(() => {
-        if (!cancelled) setLedgerLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // Triggered when admin session starts or store list count changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [adminMember?.uid, storeCount]);
+  const pendingCorrectionsCount = correctionRequests.filter((r) => r.status === 'pending').length;
 
   const navigateTab = (tab: AdminTab, storeId?: string) => {
     setPreselectedStoreId(storeId);
@@ -479,7 +564,15 @@ export default function App() {
                   }`}
                 >
                   <Icon className="w-[18px] h-[18px] shrink-0" strokeWidth={active ? 2.2 : 1.8} />
-                  <span className="truncate whitespace-nowrap">{item.label}</span>
+                  <span className="truncate whitespace-nowrap flex-1 text-left">{item.label}</span>
+                  {item.id === 'corrections' && pendingCorrectionsCount > 0 && (
+                    <span
+                      aria-label={`${pendingCorrectionsCount} pending`}
+                      className="min-w-[20px] h-5 px-1.5 rounded-full bg-amber-500 text-white text-[11px] font-bold inline-flex items-center justify-center tabular-nums shrink-0"
+                    >
+                      {pendingCorrectionsCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -544,7 +637,15 @@ export default function App() {
                       }`}
                     >
                       <Icon className="w-[18px] h-[18px] shrink-0" />
-                      <span>{item.label}</span>
+                      <span className="flex-1 text-left">{item.label}</span>
+                      {item.id === 'corrections' && pendingCorrectionsCount > 0 && (
+                        <span
+                          aria-label={`${pendingCorrectionsCount} pending`}
+                          className="min-w-[20px] h-5 px-1.5 rounded-full bg-amber-500 text-white text-[11px] font-bold inline-flex items-center justify-center tabular-nums shrink-0"
+                        >
+                          {pendingCorrectionsCount}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -563,6 +664,7 @@ export default function App() {
 
         {/* Main Content Area */}
         <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+          <OfflineBanner />
           {/* Mobile Sticky Top Bar */}
           <header className="lg:hidden sticky top-0 z-20 h-14 px-4 bg-[#FAF7F2]/95 backdrop-blur-md border-b border-[#E5DDD0] flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -589,6 +691,8 @@ export default function App() {
                 transactions={transactions}
                 payments={payments}
                 directSales={directSales}
+                directSalesHasMore={directSalesHasMore}
+                pendingCorrectionsCount={pendingCorrectionsCount}
                 ledgerLoading={ledgerLoading}
                 onRefreshLedger={() => void refreshLedger()}
                 onNavigate={(tab) => navigateTab(tab)}

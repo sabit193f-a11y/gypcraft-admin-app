@@ -34,6 +34,7 @@ export function PaymentsView({
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState(() => generateIdempotencyKey('pay'));
+  const [adjustIdempotencyKey, setAdjustIdempotencyKey] = useState(() => generateIdempotencyKey('adj'));
   const submitLock = useRef(false);
 
   // Due adjustment panel
@@ -43,7 +44,9 @@ export function PaymentsView({
 
   const [search, setSearch] = useState('');
 
-  const activeStoreId = storeId || stores[0]?.storeId || '';
+  const activeStoreId = stores.some((s) => s.storeId === storeId)
+    ? storeId
+    : stores[0]?.storeId || '';
   const selectedStore = useMemo(
     () => stores.find((s) => s.storeId === activeStoreId) ?? null,
     [stores, activeStoreId]
@@ -111,30 +114,33 @@ export function PaymentsView({
 
   const handleAdjustDue = async (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedStore) return;
+    if (submitLock.current || !selectedStore) return;
     const delta = Number(adjDelta);
     if (!Number.isFinite(delta) || delta === 0) {
       onToast('error', 'Enter a positive or negative adjustment amount.');
       return;
     }
+    submitLock.current = true;
     setBusy(true);
     try {
       const res = await adminAdjustDue({
         adminUid,
         storeId: selectedStore.storeId,
-        txId: generateIdempotencyKey('adj'),
+        txId: adjustIdempotencyKey,
         deltaAmount: delta,
         note: adjNote,
       });
       setAdjDelta('');
       setAdjNote('');
       setShowAdjust(false);
+      setAdjustIdempotencyKey(generateIdempotencyKey('adj'));
       onToast('success', `Due adjusted to ${formatBDT(res.nextDue)}.`);
       onRefreshLedger();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to adjust due.');
     } finally {
       setBusy(false);
+      submitLock.current = false;
     }
   };
 
