@@ -1,8 +1,8 @@
 import { getMessaging, getToken, isSupported } from 'firebase/messaging';
-import { auth, firebaseApp } from './firebase';
+import { auth, pushFirebaseApp } from './firebase';
 
 const PUSH_WORKER_URL = 'https://gypcraft-push.sabit-193f.workers.dev';
-const FIREBASE_VAPID_PUBLIC_KEY = 'BA_t_4uBUofx79-xpD4QQQxQHL7oSFS8pJ6c3tx540ccnGFwmu0liQW1P2z8MN759bp2msIGpl3Dr1ehRUFc7R4';
+const FIREBASE_VAPID_PUBLIC_KEY = 'BPXgRQhb-Hm7hwhB3_yc7c3kc0XwcWL_b3ugkXZ-qcf7vfx_V0K2FsNWHoLBfjWkhvQjYwhr8BEl-1d590gYGzk';
 
 async function getFcmServiceWorker(): Promise<ServiceWorkerRegistration> {
   if (!('serviceWorker' in navigator)) {
@@ -48,7 +48,7 @@ export async function enableAdminPushAlerts(): Promise<string> {
   }
 
   const registration = await getFcmServiceWorker();
-  const token = await getToken(getMessaging(firebaseApp), {
+  const token = await getToken(getMessaging(pushFirebaseApp), {
     vapidKey,
     serviceWorkerRegistration: registration,
   });
