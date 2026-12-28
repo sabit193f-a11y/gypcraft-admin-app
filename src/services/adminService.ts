@@ -2086,7 +2086,7 @@ export async function reviewCorrectionRequest(params: {
     });
     await sendStorePushNotification(request.storeId, `notif_correction_${request.id}`);
   } catch (err) {
-    if (err instanceof Error && /no longer pending|missing|already exists|do not match|Invalid transaction|totals|settled|later ledger activity|date is unavailable|ledger changed|timestamp is unavailable|fully available|balance has changed|payment record|payment transaction reference/.test(err.message)) throw err;
+    if (err instanceof Error && /no longer pending|missing|already exists|do not match|Invalid transaction|totals|settled|later ledger activity|date is unavailable|ledger changed|timestamp is unavailable|fully available|balance has changed|payment record|payment transaction reference|Select whether central stock was deducted|reconciliation note/.test(err.message)) throw err;
     handleFirestoreError(err, OperationType.WRITE, `stores/${request.storeId}/correctionRequests/${request.id}`);
   }
 }
